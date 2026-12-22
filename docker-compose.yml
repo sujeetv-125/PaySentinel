@@ -1,0 +1,88 @@
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: paysentinel
+      POSTGRES_PASSWORD: paysentinel
+      POSTGRES_DB: paysentinel
+    ports:
+      - "5433:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U paysentinel -d paysentinel"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  app:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      DATABASE_URL: postgresql://paysentinel:paysentinel@db:5432/paysentinel
+    depends_on:
+      db:
+        condition: service_healthy
+
+  worker:
+    build: .
+    command: ["python", "-m", "app.worker"]
+    environment:
+      DATABASE_URL: postgresql://paysentinel:paysentinel@db:5432/paysentinel
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  merchant:
+    build: .
+    command: ["uvicorn", "merchant_mock.main:app", "--host", "0.0.0.0", "--port", "9000"]
+    ports:
+      - "9000:9000"
+    environment:
+      MERCHANT_WEBHOOK_SECRET: dev_merchant_secret
+
+  delivery:
+    build: .
+    command: ["python", "-m", "app.delivery_worker"]
+    environment:
+      DATABASE_URL: postgresql://paysentinel:paysentinel@db:5432/paysentinel
+      MERCHANT_WEBHOOK_URL: http://merchant:9000/events
+    depends_on:
+      db:
+        condition: service_healthy
+      merchant:
+        condition: service_started
+    restart: unless-stopped
+
+  simulator:
+    build: .
+    command: ["uvicorn", "simulator.main:app", "--host", "0.0.0.0", "--port", "9100"]
+    ports:
+      - "9100:9100"
+    environment:
+      SIM_TARGET_URL: http://app:8000/webhooks/razorpay
+      SIM_WEBHOOK_SECRET: dev_webhook_secret
+    depends_on:
+      app:
+        condition: service_started
+
+  reconciler:
+    build: .
+    command: ["python", "-m", "app.reconciler"]
+    profiles: ["reconcile"]
+    environment:
+      DATABASE_URL: postgresql://paysentinel:paysentinel@db:5432/paysentinel
+      GATEWAY_API_BASE_URL: http://simulator:9100
+      RECONCILE_INTERVAL: "5"
+      RECONCILE_MIN_AGE_SECONDS: "10"
+    depends_on:
+      db:
+        condition: service_healthy
+      simulator:
+        condition: service_started
+    restart: unless-stopped
+
+volumes:
+  pgdata:

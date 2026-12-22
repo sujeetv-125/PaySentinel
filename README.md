@@ -1,0 +1,87 @@
+# PaySentinel
+
+Reliability layer for payment-gateway webhooks with self-healing reconciliation.
+
+## Run locally
+
+```bash
+docker compose up --build
+curl localhost:8000/health
+```
+
+## Run tests
+
+```bash
+docker compose up -d db
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+pytest
+```
+
+## Migrations
+
+Migrations are plain `.sql` files in `app/migrations/`. They are applied in filename order on app startup, each exactly once. To add a new migration, create `app/migrations/002_something.sql`.
+
+## Webhook ingestion
+
+```bash
+python scripts/send_webhook.py --count 50 --concurrency 20
+```
+
+## Worker
+
+```bash
+docker compose up --build            # starts app, db and worker
+docker compose up -d --scale worker=3 # runs 3 workers
+```
+
+`GET /payments/{id}` returns the current payment state and transition timeline.
+
+## Concurrency design
+
+- Webhook ingestion: `UNIQUE (gateway, gateway_event_id)` + `INSERT ... ON CONFLICT DO NOTHING` makes duplicate ingestion safe under concurrency.
+- Workers claim events with `FOR UPDATE SKIP LOCKED`, so workers never wait on each other for events.
+- Per-payment work is serialized with `pg_advisory_xact_lock` keyed on `gateway:payment_id` (covers payments that do not exist yet), plus `SELECT ... FOR UPDATE` on the payment row.
+- No deadlock: a transaction holds one event lock and waits for at most one advisory lock; `SKIP LOCKED` means nobody waits on event locks.
+- Isolation level is the default `READ COMMITTED`. Correctness comes from locks and `UNIQUE` constraints; `SERIALIZABLE` was not needed and would add retry errors.
+- `payment_transitions.event_id` is `UNIQUE`, so the database refuses to apply the same event twice even if a bug bypassed the locks.
+- The state machine's final state depends only on the set of events, not their order; this is checked with Hypothesis property tests, including against the real database with concurrent workers.
+
+## Delivery
+
+- Outbox rows are written in the same transaction as the payment state change.
+- Delivery is at-least-once with an idempotency key; the merchant deduplicates by key so effects happen once.
+- Requests are HMAC-SHA256 signed over `"{timestamp}.{body}"` with a timestamp tolerance window.
+- Failed deliveries retry with exponential backoff and jitter.
+- After `DELIVERY_MAX_ATTEMPTS`, a row is marked `dead` (the DLQ).
+- Dead rows can be replayed via `POST /outbox/{id}/replay` or `POST /outbox/replay-dead`.
+- Per-payment ordering blocks later pending events while an earlier event for the same payment is still `pending`.
+- The payload includes `"version"` so a merchant can ignore out-of-order replays.
+- The `/outbox` and `/admin` endpoints are unauthenticated and for development only.
+
+## Simulator
+
+- Standalone FastAPI app (`simulator.main:app`) imitating Razorpay with in-memory state, signed webhooks, and `/v1/payments` gateway endpoints.
+- Fault knobs (`POST /sim/config`): `drop_rate`, `duplicate_rate`, `max_delay_ms`, `max_retries`, `rate_limit_per_sec` (plus `retry_backoff_ms`, `target_url`, `webhook_secret`).
+- Endpoints: `GET /health`, `GET /sim/config`, `POST /sim/config`, `POST /sim/run`, `GET /sim/stats`, `GET /sim/truth`, `POST /sim/reset`, `GET /v1/payments`, `GET /v1/payments/{payment_id}`.
+- Invariant checked by `scripts/compare_truth.py`: every mismatch with the gateway must be explained by an actually-lost event.
+
+```bash
+curl -X POST localhost:9100/sim/reset
+curl -X POST localhost:9100/sim/config -H 'content-type: application/json' -d '{"duplicate_rate":0.3,"max_delay_ms":1500}'
+curl -X POST localhost:9100/sim/run -H 'content-type: application/json' -d '{"payments":200}'
+python scripts/compare_truth.py
+```
+
+## Reconciler
+
+- Polls the gateway payments API (`GET /v1/payments`) over a lookback window and compares gateway status against PaySentinel's `payments` table to detect missed or stale payments.
+- Never updates the `payments` table directly; instead, it inserts synthetic events (`source = 'reconciler'`) so repairs flow through the same code path (state machine, advisory lock, transition audit log, and outbox) as real webhooks.
+- Uses a deterministic unique `gateway_event_id` (`reconcile:{payment_id}:{status}`) so repeated reconciliation passes are idempotent.
+- Applies a grace period (`RECONCILE_MIN_AGE_SECONDS`) by querying up to `now - RECONCILE_MIN_AGE_SECONDS` so it avoids racing webhooks that are still in flight.
+- Skips payments in this order: unknown/unmapped gateway status (such as `created`), payments with unprocessed events in `events`, matching state, `conflict` states (or transitions that would conflict), and payments where PaySentinel is already ahead of the gateway.
+- Handles gateway rate limits with both a client-side request throttle (`RECONCILE_MAX_RPS`) and `429` retry handling using the `Retry-After` header (giving up with `GatewayRateLimited` after too many retries).
+- Records each newly requested repair in the `repairs` table (linked to its synthetic `event_id` with `kind`, `state_before`, and `gateway_status`), exposed via `GET /repairs/stats` and `GET /repairs?limit=50`.
+- Run as a background service (opt-in Compose profile): `docker compose --profile reconcile up -d reconciler`.
+- Run a single pass: `docker compose run --rm reconciler python -m app.reconciler --once`.
+- Note: the real Razorpay production API requires authentication; the local simulator does not (auth is not implemented).
