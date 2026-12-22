@@ -273,7 +273,8 @@ def test_repair_is_idempotent() -> None:
 
             first, second = run_async(_step)
             assert first["repaired_missing"] == 1
-            assert second["already_requested"] == 1
+            # already_requested is only reachable in a race between the check and the insert
+            assert second["skipped_unprocessed"] == 1
             assert second["repaired_missing"] == 0
 
             reconciler_events = conn.execute(

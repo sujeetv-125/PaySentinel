@@ -85,3 +85,23 @@ python scripts/compare_truth.py
 - Run as a background service (opt-in Compose profile): `docker compose --profile reconcile up -d reconciler`.
 - Run a single pass: `docker compose run --rm reconciler python -m app.reconciler --once`.
 - Note: the real Razorpay production API requires authentication; the local simulator does not (auth is not implemented).
+
+## Chaos testing
+
+- Faults injected: dropped gateway webhooks, duplicate webhooks, delayed delivery, gateway rate limiting (429), merchant 500 failures, merchant acknowledgement loss, periodic `SIGKILL` crashes of `worker` and `delivery`, and a temporary `app` outage.
+- Invariants checked:
+  - `I1`: PaySentinel state matches gateway truth for every payment.
+  - `I2`: No unprocessed events remain in `events`.
+  - `I3`: All outbox deliveries completed (`pending == 0`, `dead == 0`, `delivered > 0`).
+  - `I4`: Merchant received idempotency keys equal the run's outbox keys.
+  - `I5`: No duplicate merchant effects (fulfilments `<= 1`, and `== 1` for every `captured` payment).
+  - `I6`: Merchant final state (highest `version`) equals gateway truth for every payment.
+- How to run:
+  ```bash
+  python scripts/chaos_run.py
+  ```
+  It scales workers itself (default `--workers 3` and `--delivery-workers 2`) and also accepts `--sim-max-retries` (default `1`).
+- Run order matters: reconciler is stopped and the gateway and merchant are reset only after the queues are drained, so leftovers from earlier runs cannot contaminate a run.
+- Reports are written to `reports/chaos_report.md` and `reports/chaos_report.json`.
+- `--skip-reconciler` runs a negative control without the reconciler, which must FAIL.
+- Latest result: (fill in after running)
