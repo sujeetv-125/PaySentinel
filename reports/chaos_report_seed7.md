@@ -1,6 +1,6 @@
 # PaySentinel Chaos Report
 
-**FAILED: I4, I5, I6**
+**0 lost and 0 duplicate effects across 1000 payments (1996 gateway events) under the fault configuration below.**
 
 ## Fault configuration
 
@@ -8,6 +8,7 @@
 | --- | --- |
 | payments | 1000 |
 | seed | 7 |
+| db_wiped | True |
 | worker_replicas | 3 |
 | delivery_replicas | 2 |
 | drop_rate | 0.2 |
@@ -29,6 +30,7 @@
 | Metric | Value |
 | --- | --- |
 | payments | 1000 |
+| db_wiped | True |
 | worker_replicas | 3 |
 | delivery_replicas | 2 |
 | sim_max_retries | 1 |
@@ -36,21 +38,21 @@
 | events_generated | 1996 |
 | events_dropped | 429 |
 | events_duplicated | 457 |
-| events_gave_up | 104 |
-| delivery_failed_attempts | 491 |
+| events_gave_up | 66 |
+| delivery_failed_attempts | 425 |
 | kills | 5 |
 | app_outage_seconds | 8 |
-| repairs_made | 0 |
-| repairs_missing | 0 |
-| repairs_stale | 0 |
-| rate_limit_backoffs | 9 |
-| dead_rows_replayed | 0 |
-| merchant_unique | 0 |
-| merchant_redundant_deliveries | 0 |
+| repairs_made | 250 |
+| repairs_missing | 69 |
+| repairs_stale | 181 |
+| rate_limit_backoffs | 15 |
+| dead_rows_replayed | 4 |
+| merchant_unique | 1472 |
+| merchant_redundant_deliveries | 350 |
 | converged | True |
-| elapsed_seconds | 36.86 |
+| elapsed_seconds | 55.19 |
 | seed | 7 |
-| refunded_without_captured | 87 |
+| refunded_without_captured | 48 |
 
 ## Invariants
 
@@ -58,11 +60,11 @@
 | --- | --- | --- | --- |
 | I1 | state matches gateway truth | PASS | 1000/1000 matched, 0 missing, 0 mismatched |
 | I2 | no unprocessed events | PASS | 0 unprocessed |
-| I3 | all deliveries completed | PASS | pending=0, delivered=1488, dead=0 |
-| I4 | merchant keys equal outbox keys | FAIL | 1488 missing at merchant, 0 unexpected at merchant |
-| I5 | no duplicate effects | FAIL | 822 violations |
-| I6 | merchant final state equals truth | FAIL | 1000 violations |
+| I3 | all deliveries completed | PASS | pending=0, delivered=1472, dead=0 |
+| I4 | merchant keys equal outbox keys | PASS | 0 missing at merchant, 0 unexpected at merchant |
+| I5 | no duplicate effects | PASS | 0 violations |
+| I6 | merchant final state equals truth | PASS | 0 violations |
 
 ## Notes
 
-Refunded payments whose `captured` event was lost are repaired straight to `refunded`, so the merchant may never see a `captured` transition for them (informational count: 87).
+Refunded payments whose `captured` event was lost are repaired straight to `refunded`, so the merchant may never see a `captured` transition for them (informational count: 48).

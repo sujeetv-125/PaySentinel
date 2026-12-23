@@ -101,7 +101,7 @@ python scripts/compare_truth.py
   python scripts/chaos_run.py
   ```
   It scales workers itself (default `--workers 3` and `--delivery-workers 2`) and also accepts `--sim-max-retries` (default `1`).
-- Run order matters: reconciler is stopped and the gateway and merchant are reset only after the queues are drained, so leftovers from earlier runs cannot contaminate a run.
+- Run order matters: reconciler and workers are stopped, the simulator is reset, and each run wipes the pipeline tables (`events`, `payments`, `payment_transitions`, `outbox`, `repairs`) while leaving `schema_migrations` intact. This is meant only for a local/test database (the script refuses hosts other than `localhost`, `127.0.0.1`, or `db`), and the same `--seed` can now be re-run reproducibly.
 - Reports are written to `reports/chaos_report.md` and `reports/chaos_report.json`.
 - `--skip-reconciler` runs a negative control without the reconciler, which must FAIL.
 - Latest result: (fill in after running)

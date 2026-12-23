@@ -12,6 +12,7 @@ import time
 
 import httpx
 import psycopg
+from psycopg.conninfo import conninfo_to_dict
 
 from chaos_checks import (
     evaluate_invariants,
@@ -109,11 +110,37 @@ def query_db(
     return states, unprocessed, outbox_counts, dead_ids, outbox_keys
 
 
-def count_unprocessed_all(db_url: str) -> int:
+ALLOWED_WIPE_HOSTS = frozenset({"localhost", "127.0.0.1", "db"})
+PIPELINE_TABLES = ("events", "payments", "payment_transitions", "outbox", "repairs")
+VERIFY_EMPTY_TABLES = ("events", "payments", "outbox", "repairs")
+
+
+def check_db_health(db_url: str) -> None:
     with psycopg.connect(db_url, autocommit=True, connect_timeout=5) as conn:
-        return conn.execute(
-            "SELECT COUNT(*) FROM events WHERE processed_at IS NULL"
-        ).fetchone()[0]
+        conn.execute("SELECT 1")
+
+
+def get_db_host(db_url: str) -> str | None:
+    try:
+        return conninfo_to_dict(db_url).get("host")
+    except Exception:
+        return None
+
+
+def wipe_pipeline_tables(db_url: str) -> None:
+    with psycopg.connect(db_url, autocommit=True, connect_timeout=5) as conn:
+        conn.execute(
+            "TRUNCATE events, payments, payment_transitions, outbox, repairs "
+            "RESTART IDENTITY CASCADE"
+        )
+
+
+def verify_pipeline_empty(db_url: str) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    with psycopg.connect(db_url, autocommit=True, connect_timeout=5) as conn:
+        for table in VERIFY_EMPTY_TABLES:
+            counts[table] = conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+    return counts
 
 
 def count_compose_replicas(service: str) -> int:
@@ -175,7 +202,7 @@ def main() -> int:
     merchant_url = args.merchant.rstrip("/")
 
     with httpx.Client(timeout=10.0) as client:
-        # 1. Health checks
+        # 1. Health checks (sim, app, merchant, db)
         for name, url in (
             ("sim", sim_url),
             ("app", app_url),
@@ -196,56 +223,44 @@ def main() -> int:
                 )
                 return 2
 
+        try:
+            check_db_health(args.db)
+        except Exception as exc:
+            print(f"Preflight failed: db error: {exc}", flush=True)
+            return 2
+
         # 2. Always stop reconciler first so it cannot act on leftovers
         run_compose("--profile", "reconcile", "stop", "reconciler")
 
         # 3. Reset simulator to empty gateway truth
         client.post(f"{sim_url}/sim/reset").raise_for_status()
 
-        # 4. Scale workers and delivery workers, then verify running replica counts
-        run_compose(
-            "up",
-            "-d",
-            "--scale",
-            f"worker={args.workers}",
-            "--scale",
-            f"delivery={args.delivery_workers}",
-            "worker",
-            "delivery",
-        )
-        worker_replicas = count_compose_replicas("worker")
-        delivery_replicas = count_compose_replicas("delivery")
-        if worker_replicas < args.workers or delivery_replicas < args.delivery_workers:
+        # 4. Stop all worker and delivery replicas
+        run_compose("stop", "worker", "delivery")
+
+        # 5. Wipe pipeline tables (local/test DB safety guard; never truncate schema_migrations)
+        db_host = get_db_host(args.db)
+        if db_host not in ALLOWED_WIPE_HOSTS:
             print(
-                f"Preflight failed: expected worker={args.workers} "
-                f"delivery={args.delivery_workers}, got "
-                f"worker={worker_replicas} delivery={delivery_replicas}",
+                f"Refusing to truncate database host {db_host!r}; "
+                f"allowed hosts are {sorted(ALLOWED_WIPE_HOSTS)}",
                 flush=True,
             )
             return 2
+        wipe_pipeline_tables(args.db)
+        print(
+            "WIPED pipeline tables (" + ", ".join(PIPELINE_TABLES) + ")",
+            flush=True,
+        )
 
-        # 5. Wait up to 90s for outbox pending == 0 and zero unprocessed events (all gateways)
-        drain_deadline = time.monotonic() + 90.0
-        last_pending: int | None = None
-        last_unprocessed: int | None = None
-        while True:
-            try:
-                stats_resp = client.get(f"{app_url}/outbox/stats")
-                if stats_resp.status_code == 200:
-                    last_pending = stats_resp.json().get("pending")
-                last_unprocessed = count_unprocessed_all(args.db)
-                if last_pending == 0 and last_unprocessed == 0:
-                    break
-            except Exception:
-                pass
-            if time.monotonic() >= drain_deadline:
-                print(
-                    f"Preflight failed: queues did not drain within 90s "
-                    f"(last pending={last_pending}, unprocessed={last_unprocessed})",
-                    flush=True,
-                )
-                return 2
-            time.sleep(1.0)
+        # 6. Verify pipeline tables are empty
+        table_counts = verify_pipeline_empty(args.db)
+        if any(count != 0 for count in table_counts.values()):
+            print(
+                f"Preflight failed: pipeline tables not empty after wipe: {table_counts}",
+                flush=True,
+            )
+            return 2
 
         stop_event = threading.Event()
         kills_lock = threading.Lock()
@@ -292,7 +307,7 @@ def main() -> int:
                         return
 
         try:
-            # 6. Reset merchant and configure merchant and simulator
+            # 7. Reset and configure merchant mock
             client.post(f"{merchant_url}/admin/reset").raise_for_status()
             client.post(
                 f"{merchant_url}/admin/config",
@@ -301,6 +316,8 @@ def main() -> int:
                     "ack_loss_rate": args.merchant_ack_loss_rate,
                 },
             ).raise_for_status()
+
+            # 8. Configure simulator
             client.post(
                 f"{sim_url}/sim/config",
                 json={
@@ -313,11 +330,33 @@ def main() -> int:
                 },
             ).raise_for_status()
 
-            # 7. Start reconciler unless --skip-reconciler was requested
+            # 9. Scale workers and delivery workers, then verify running replica counts
+            run_compose(
+                "up",
+                "-d",
+                "--scale",
+                f"worker={args.workers}",
+                "--scale",
+                f"delivery={args.delivery_workers}",
+                "worker",
+                "delivery",
+            )
+            worker_replicas = count_compose_replicas("worker")
+            delivery_replicas = count_compose_replicas("delivery")
+            if worker_replicas < args.workers or delivery_replicas < args.delivery_workers:
+                print(
+                    f"Preflight failed: expected worker={args.workers} "
+                    f"delivery={args.delivery_workers}, got "
+                    f"worker={worker_replicas} delivery={delivery_replicas}",
+                    flush=True,
+                )
+                return 2
+
+            # 10. Start reconciler unless --skip-reconciler was requested
             if not args.skip_reconciler:
                 run_compose("--profile", "reconcile", "up", "-d", "reconciler")
 
-            # 8. Snapshot and trigger simulation
+            # 11. Snapshot repairs and start timestamp, then trigger simulation
             repairs_before = (
                 client.get(f"{app_url}/repairs/stats").raise_for_status().json()
             )
@@ -469,6 +508,7 @@ def main() -> int:
             config = {
                 "payments": args.payments,
                 "seed": seed,
+                "db_wiped": True,
                 "worker_replicas": worker_replicas,
                 "delivery_replicas": delivery_replicas,
                 "drop_rate": args.drop_rate,
@@ -487,6 +527,7 @@ def main() -> int:
             }
             facts = {
                 "payments": sim_stats["payments"],
+                "db_wiped": True,
                 "worker_replicas": worker_replicas,
                 "delivery_replicas": delivery_replicas,
                 "sim_max_retries": args.sim_max_retries,

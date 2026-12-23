@@ -2,6 +2,7 @@
   "config": {
     "payments": 1000,
     "seed": 99,
+    "db_wiped": true,
     "worker_replicas": 3,
     "delivery_replicas": 2,
     "drop_rate": 0.2,
@@ -20,6 +21,7 @@
   },
   "facts": {
     "payments": 1000,
+    "db_wiped": true,
     "worker_replicas": 3,
     "delivery_replicas": 2,
     "sim_max_retries": 1,
@@ -27,21 +29,21 @@
     "events_generated": 1986,
     "events_dropped": 399,
     "events_duplicated": 456,
-    "events_gave_up": 265,
-    "delivery_failed_attempts": 939,
+    "events_gave_up": 0,
+    "delivery_failed_attempts": 402,
     "kills": 5,
     "app_outage_seconds": 8,
-    "repairs_made": 0,
-    "repairs_missing": 0,
-    "repairs_stale": 0,
-    "rate_limit_backoffs": 9,
-    "dead_rows_replayed": 0,
-    "merchant_unique": 0,
-    "merchant_redundant_deliveries": 0,
+    "repairs_made": 217,
+    "repairs_missing": 56,
+    "repairs_stale": 161,
+    "rate_limit_backoffs": 12,
+    "dead_rows_replayed": 5,
+    "merchant_unique": 1462,
+    "merchant_redundant_deliveries": 345,
     "converged": true,
-    "elapsed_seconds": 36.85,
+    "elapsed_seconds": 48.99,
     "seed": 99,
-    "refunded_without_captured": 81
+    "refunded_without_captured": 44
   },
   "results": [
     {
@@ -65,20 +67,20 @@
     {
       "id": "I4",
       "name": "merchant keys equal outbox keys",
-      "passed": false,
-      "detail": "1462 missing at merchant, 0 unexpected at merchant"
+      "passed": true,
+      "detail": "0 missing at merchant, 0 unexpected at merchant"
     },
     {
       "id": "I5",
       "name": "no duplicate effects",
-      "passed": false,
-      "detail": "824 violations"
+      "passed": true,
+      "detail": "0 violations"
     },
     {
       "id": "I6",
       "name": "merchant final state equals truth",
-      "passed": false,
-      "detail": "1000 violations"
+      "passed": true,
+      "detail": "0 violations"
     }
   ]
 }
