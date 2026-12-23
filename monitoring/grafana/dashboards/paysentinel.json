@@ -228,7 +228,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "paysentinel_outbox_rows{status=\"delivered\"} / paysentinel_outbox_attempts_sum",
+          "expr": "paysentinel_outbox_rows{status=\"delivered\"} / ignoring(status) paysentinel_outbox_attempts_sum",
           "refId": "A"
         }
       ],
