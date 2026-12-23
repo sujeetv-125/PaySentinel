@@ -148,4 +148,23 @@ Reports are written to `reports/load_report_<label>.md` and `reports/load_report
 - `L4`: Fully delivered (`outbox` has `pending == 0` and `dead == 0`; replays dead rows once before rechecking).
 - `L5`: No duplicate effects (max merchant fulfilments per payment `<= 1`, and merchant idempotency keys equal outbox idempotency keys).
 
-Results: (to be filled in after the runs)
+### Results
+
+**Setup:** one 8-core machine running everything (Postgres, app, 3 processing workers, 2 delivery workers, merchant mock, Locust in Docker, Prometheus, Grafana). Latency is measured by Locust on the same host. About 30% of requests are deliberate exact re-sends of earlier events, and about 70% are new events. Duplicate-effect checks are made against the merchant mock, which deduplicates on the idempotency key (effectively-once delivery assumes an idempotency-honouring merchant).
+
+| Target req/s | Achieved | p50 | p95 | p99 | Failed | Lost | Duplicate effects | Backlog drain after load |
+|---|---|---|---|---|---|---|---|---|
+| 100 | 100.3 | 17 ms | 27 ms | 43 ms | 0 | 0 | 0 | 0.01 s |
+| 200 | 200.5 | 26 ms | 39 ms | 53 ms | 0 | 0 | 0 | 2.0 s |
+| 200, merchant faults (20% fail, 20% lost ack) | 200.5 | 27 ms | 43 ms | 58 ms | 0 | 0 | 0 | 24.3 s |
+| 400 | 400.0 | 62 ms | 88 ms | 100 ms | 0 | 0 | 0 | 60.7 s |
+| 400, 6 workers + 4 delivery | 393.9 | 53 ms | 180 ms | 280 ms | 0 | 0 | 0 | 101.6 s |
+
+- "Lost" means an event the client saw acked with HTTP 200 that is missing from the `events` table. It is checked against a client-side log of acked ids.
+- At 200 req/s the pipeline keeps up end to end (2 s drain). At 400 req/s ingest keeps up, but the processing and delivery backlog takes about a minute to drain. Persist-before-ack is what keeps that from losing events.
+- Adding workers did not help on this machine (everything shares 8 cores). That is a statement about this setup, not about scaling in general.
+- In the 6-worker run, 20 events were persisted that the client never saw acked (likely in flight at shutdown). They were delivered normally.
+
+**Chaos runs** (1,000 payments, about 2,000 gateway events per run, seeds 7, 99 and 2024): 20% of events dropped, 30% duplicated, delays up to 3 s, gateway rate limit, 20% merchant failures, 20% lost acks, workers killed with `kill -9` every 4 s, and an 8 s app outage. All six invariants passed on every run. Seed 7: 66 events where the gateway gave up were repaired by the reconciler, 250 repairs in total (69 missing, 181 stale), with 0 lost and 0 duplicate effects. A negative control (reconciler disabled) fails the same checks, so the checker can detect loss.
+
+Reports: `reports/chaos_report_seed*.md`, `reports/load_report_*.md`. Dashboard screenshot: `docs/grafana_load.png`.
