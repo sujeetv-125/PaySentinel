@@ -131,3 +131,21 @@ docker compose --profile monitoring up -d prometheus grafana
 | `paysentinel_metrics_db_up` | `1` if the database metrics queries succeeded on the latest scrape, `0` otherwise. |
 
 Note: queue-lag, outbox, repair, and payment metrics are computed from the database at scrape time, while webhook metrics (`paysentinel_webhook_requests_total` and `paysentinel_webhook_duration_seconds`) are held in-process.
+
+## Load testing
+
+Locust runs inside Docker via the `loadtest` profile (no extra Python packages needed on the host). The target request rate is `--users` × `--rate-per-user` req/s.
+
+```bash
+python scripts/load_run.py --users 20 --rate-per-user 5 --duration 60
+```
+
+Reports are written to `reports/load_report_<label>.md` and `reports/load_report_<label>.json` (default label: `<users>u_<rate>r`). Pass `--merchant-faults` to enable merchant failures and ack loss (`0.2` each).
+
+- `L1`: No failed requests (`Aggregated` failure count is `0`).
+- `L2`: Nothing lost (`COUNT(*)` in `events` equals Locust's `webhook_new` request count).
+- `L3`: Fully processed (`0` unprocessed events after draining).
+- `L4`: Fully delivered (`outbox` has `pending == 0` and `dead == 0`; replays dead rows once before rechecking).
+- `L5`: No duplicate effects (max merchant fulfilments per payment `<= 1`, and merchant idempotency keys equal outbox idempotency keys).
+
+Results: (to be filled in after the runs)

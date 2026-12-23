@@ -109,5 +109,18 @@ services:
     depends_on:
       - prometheus
 
+  locust:
+    image: locustio/locust:2.32.2
+    profiles: ["loadtest"]
+    depends_on:
+      - app
+    volumes:
+      - ./loadtest:/mnt/locust:ro,z
+      - ./reports/load:/results:z
+    environment:
+      RAZORPAY_WEBHOOK_SECRET: ${RAZORPAY_WEBHOOK_SECRET:-dev_webhook_secret}
+      RATE_PER_USER: ${RATE_PER_USER:-5}
+    command: -f /mnt/locust/locustfile.py --headless --host http://app:8000 -u ${USERS:-20} -r ${USERS:-20} -t ${RUN_TIME:-60s} --csv /results/load --only-summary
+
 volumes:
   pgdata:
