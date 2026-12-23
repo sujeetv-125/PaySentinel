@@ -1,6 +1,98 @@
 # PaySentinel
 
+[![CI](https://github.com/sujeetv-125/PaySentinel/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/sujeetv-125/PaySentinel/actions/workflows/ci.yml)
+
 Reliability layer for payment-gateway webhooks with self-healing reconciliation.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    GW["Gateway<br/>Razorpay or simulator"]
+    M["Merchant backend"]
+    subgraph PS["PaySentinel"]
+        API["API<br/>POST /webhooks/razorpay"]
+        W["Worker x N<br/>state machine"]
+        D["Delivery worker x N"]
+        R["Reconciler"]
+        DB[("PostgreSQL<br/>events, payments, transitions,<br/>outbox, repairs")]
+    end
+    GW -->|"signed webhook"| API
+    API -->|"persist, then 200"| DB
+    DB -->|"claim event, SKIP LOCKED"| W
+    W -->|"state + outbox in one transaction"| DB
+    DB -->|"claim outbox row"| D
+    D -->|"signed POST + idempotency key"| M
+    R -->|"poll payments API"| GW
+    R -->|"synthetic events"| DB
+```
+
+There is no message broker. PostgreSQL is the event log, the system of record and the queue.
+
+1. **Ingest** (`POST /webhooks/razorpay`): verify the HMAC signature on the raw request body, insert the event with `ON CONFLICT DO NOTHING`, and return 200 only after the insert has committed. A database error returns 503, so the gateway retries.
+2. **Process** (worker, any number of replicas): claim one unprocessed event with `FOR UPDATE SKIP LOCKED`, take a per-payment advisory lock, apply the event to the state machine, and write the transition row, the outbox row and `processed_at` in the same transaction.
+3. **Deliver** (delivery worker, any number of replicas): POST each outbox row to the merchant, signed with HMAC and carrying an idempotency key. Failures are retried with jittered exponential backoff (1 s base, 60 s cap). After 6 attempts the row is marked `dead` and waits for manual replay.
+4. **Reconcile** (every 30 s): poll the gateway API, compare with local state, and insert synthetic events for payments whose webhooks never arrived or whose state is behind. Those events go through steps 2 and 3 like any other.
+
+## Guarantees
+
+"Effectively-once" here means at-least-once delivery plus an idempotency key that the receiver deduplicates on. It is not exactly-once transport.
+
+| Guarantee | Mechanism | Checked by |
+|---|---|---|
+| An acknowledged event is never lost | 200 is returned only after the event row commits; a DB failure returns 503 so the gateway retries | webhook tests; load check L2 (every acked id is in the DB) |
+| Duplicate webhooks have no extra effect | `UNIQUE (gateway, gateway_event_id)` with `ON CONFLICT DO NOTHING` | webhook tests; chaos (30% injected duplicates); load (about 30% re-sends), L5 |
+| Forged or tampered payloads are rejected | HMAC-SHA256 over the raw request bytes | webhook tests |
+| Out-of-order events converge to one state | rank-based state machine (created < authorized < captured < refunded); failed plus paid becomes `conflict`, which is absorbing | unit tests and Hypothesis property tests; chaos I1 |
+| Concurrent workers cannot corrupt one payment | per-payment advisory lock plus `SKIP LOCKED` | concurrency tests |
+| A worker crash loses nothing | event processing is one transaction; a crash rolls back and the event is retried | chaos with `kill -9` every 4 s; I2 |
+| Every state change gets an outbox row | the outbox insert is in the same transaction as the state change; key is `gateway:payment_id:v<version>` | chaos I3 and I4 |
+| The merchant sees each change at most once as an effect | at-least-once delivery plus idempotency key | chaos I4, I5, I6; load L5 |
+| Missed webhooks are repaired | reconciler polls the gateway API and inserts synthetic events | chaos with 20% drops and an 8 s outage; the run without the reconciler fails |
+| Failed deliveries can be recovered | dead-letter state, `/outbox/replay-dead`, `/outbox/{id}/replay` | API tests (not exercised in the dashboard UI) |
+
+Measured results are in [Chaos testing](#chaos-testing) (invariants I1 to I6) and [Load testing](#load-testing) (checks L1 to L5).
+
+## Limits
+
+- **Simulator, not real Razorpay.** All fault testing ran against the bundled simulator, which I wrote from Razorpay's documented behaviour. The system has not seen real Razorpay traffic, and real payload fields or API edge cases may differ.
+- **"0 duplicate effects" is measured at the merchant mock**, which deduplicates on the idempotency key. A real merchant must do the same, because delivery is at-least-once.
+- **No authentication** on the dashboard, `/repairs`, `/outbox` and the replay endpoints. Run locally or behind a network boundary, or add auth before exposing it.
+- **Default secrets are development values** (`dev_webhook_secret`, `dev_merchant_secret`). Set real ones through the environment.
+- **One PostgreSQL instance** is the single point of failure. There is no replication or failover, and losing the database loses the event log.
+- **The reconciler only sees what the gateway API lists.** It looks back 24 h by default and polls at 5 req/s. An event missed for longer than that is not repaired automatically.
+- **Dead letters need a human.** After 6 failed attempts a delivery waits for replay. A `conflict` payment state is surfaced but not resolved automatically.
+- **Delivery order is not guaranteed** across versions of one payment. Each payload carries its `version`, so a consumer can ignore stale updates.
+- **Throughput numbers are from one 8-core machine** with the load generator on the same box. Adding workers made latency worse there, so no general scaling claim is made.
+- **Metrics:** webhook counters live in the app process and reset on restart. The DB-derived gauges do not.
+- **CI** runs the test suite and a 200-payment chaos smoke test. The larger runs in this README were done locally.
+
+## Quickstart
+
+```bash
+git clone https://github.com/sujeetv-125/PaySentinel.git
+cd PaySentinel
+docker compose up --build -d
+curl localhost:8000/health
+```
+
+Open the dashboard at http://localhost:8000/dashboard.
+
+Python setup for the tests and scripts (Docker uses 3.12; CI uses 3.12):
+
+```bash
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+```
+
+| Goal | Command |
+|---|---|
+| Run tests | `docker compose stop worker delivery reconciler && python -m pytest -q` (needs the `db` container) |
+| Chaos run | `python scripts/chaos_run.py --payments 1000 --seed 7` (starts and restarts services and **truncates the pipeline tables**; it refuses non-local databases) |
+| Load run | `python scripts/load_run.py --users 40 --rate-per-user 5 --duration 60` |
+| Grafana and Prometheus | `docker compose --profile monitoring up -d prometheus grafana`, then http://localhost:3000 and http://localhost:9090 |
+
+Ports: app 8000, Postgres 5433, merchant mock 9000, simulator 9100.
 
 ## Run locally
 
