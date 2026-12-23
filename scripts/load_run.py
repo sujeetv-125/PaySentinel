@@ -12,12 +12,13 @@ import httpx
 import psycopg
 from psycopg.conninfo import conninfo_to_dict
 
-from load_report import parse_locust_stats, render_report
+from load_report import parse_acked_ids, parse_locust_stats, render_report
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 ALLOWED_WIPE_HOSTS = frozenset({"localhost", "127.0.0.1", "db"})
 PIPELINE_TABLES = ("events", "payments", "payment_transitions", "outbox", "repairs")
 VERIFY_EMPTY_TABLES = ("events", "payments", "outbox", "repairs")
+WEBHOOK_GATEWAY = "razorpay"
 
 
 def run_compose(
@@ -94,6 +95,16 @@ def query_db_state(
                 ).fetchall()
             }
     return events_total, unprocessed, outbox_counts, outbox_keys
+
+
+def count_acked_events_in_db(db_url: str, event_ids: list[str]) -> int:
+    if not event_ids:
+        return 0
+    with psycopg.connect(db_url, autocommit=True, connect_timeout=5) as conn:
+        return conn.execute(
+            "SELECT COUNT(*) FROM events WHERE gateway = %s AND gateway_event_id = ANY(%s)",
+            (WEBHOOK_GATEWAY, event_ids),
+        ).fetchone()[0]
 
 
 def _format_rate(rate: float) -> str:
@@ -255,6 +266,8 @@ def main() -> int:
             os.chmod(load_dir, 0o777)
             for old_csv in load_dir.glob("load_*.csv"):
                 old_csv.unlink()
+            acked_ids_path = load_dir / "load_acked_ids.txt"
+            acked_ids_path.unlink(missing_ok=True)
 
             # f) Run Locust
             locust_env = os.environ.copy()
@@ -310,10 +323,25 @@ def main() -> int:
                         break
                     time.sleep(2.0)
 
-            # Collect final DB keys and merchant state
+            # Collect final DB keys, acked event IDs, and merchant state
             events_total, unprocessed, outbox_counts, outbox_keys = query_db_state(
                 args.db, include_keys=True
             )
+            acked_ids_exists = acked_ids_path.exists()
+            acked_ids = (
+                parse_acked_ids(acked_ids_path.read_text(encoding="utf-8"))
+                if acked_ids_exists
+                else []
+            )
+            acked_count = len(acked_ids)
+            unique_acked_ids = list(dict.fromkeys(acked_ids))
+            unique_acked = len(unique_acked_ids)
+            found_in_db = (
+                count_acked_events_in_db(args.db, unique_acked_ids)
+                if acked_ids_exists
+                else 0
+            )
+            missing_count = unique_acked - found_in_db
             merchant = client.get(f"{merchant_url}/received").raise_for_status().json()
 
             # i) Evaluate checks L1-L5
@@ -324,7 +352,6 @@ def main() -> int:
             failures = int(agg.get("failures", 0))
             webhook_new_requests = int(webhook_new.get("requests", 0))
             webhook_dup_requests = int(webhook_dup.get("requests", 0))
-            lost_count = webhook_new_requests - events_total
 
             merchant_events = merchant["events"]
             merchant_keys = {event["idempotency_key"] for event in merchant_events}
@@ -336,7 +363,17 @@ def main() -> int:
             max_fulfilments = max(fulfilments.values(), default=0)
 
             l1_passed = failures == 0
-            l2_passed = events_total == webhook_new_requests
+            l2_passed = (
+                acked_ids_exists
+                and unique_acked == acked_count
+                and acked_count > 0
+                and missing_count == 0
+            )
+            l2_detail = (
+                f"acked={acked_count}, found={found_in_db}, missing={missing_count}"
+                if acked_ids_exists
+                else "no acked ids file"
+            )
             l3_passed = unprocessed == 0
             l4_passed = outbox_counts["pending"] == 0 and outbox_counts["dead"] == 0
             l5_passed = (
@@ -354,12 +391,9 @@ def main() -> int:
                 },
                 {
                     "id": "L2",
-                    "name": "nothing lost",
+                    "name": "every acked event persisted",
                     "passed": l2_passed,
-                    "detail": (
-                        f"events_in_db={events_total}, "
-                        f"webhook_new={webhook_new_requests}"
-                    ),
+                    "detail": l2_detail,
                 },
                 {
                     "id": "L3",
@@ -409,10 +443,13 @@ def main() -> int:
                 "merchant_ack_loss_rate": ack_loss_rate,
             }
             facts = {
-                "lost": lost_count,
+                "lost": missing_count,
                 "duplicate_effects": len(dup_violations),
+                "acked_new_events": acked_count,
+                "locust_webhook_new_requests": webhook_new_requests,
+                "locust_csv_undercount": acked_count - webhook_new_requests,
                 "events_in_db": events_total,
-                "webhook_new_requests": webhook_new_requests,
+                "unacked_events_in_db": events_total - found_in_db,
                 "webhook_duplicate_requests": webhook_dup_requests,
                 "locust_exit_code": locust_res.returncode,
                 "elapsed_seconds": elapsed_seconds,

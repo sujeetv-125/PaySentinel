@@ -15,6 +15,16 @@ EVENT_STATUS = {
     "payment.captured": "captured",
     "refund.processed": "refunded",
 }
+ACKED_IDS_PATH = "/results/load_acked_ids.txt"
+_acked_ids_file = None
+
+
+def _record_acked_id(event_id: str) -> None:
+    global _acked_ids_file
+    if _acked_ids_file is None:
+        _acked_ids_file = open(ACKED_IDS_PATH, "a", encoding="utf-8", buffering=1)
+    _acked_ids_file.write(f"{event_id}\n")
+    _acked_ids_file.flush()
 
 
 def _make_body(
@@ -105,6 +115,8 @@ class WebhookUser(HttpUser):
             catch_response=True,
         ) as resp:
             if resp.status_code == 200:
+                if name == "webhook_new":
+                    _record_acked_id(headers["X-Razorpay-Event-Id"])
                 resp.success()
             else:
                 resp.failure(f"unexpected status {resp.status_code}")

@@ -15,29 +15,29 @@
   "stats": {
     "webhook_duplicate": {
       "name": "webhook_duplicate",
-      "requests": 1692,
+      "requests": 1850,
       "failures": 0,
-      "rps": 28.64596025456887,
-      "p50": 16.0,
-      "p95": 25.0,
-      "p99": 45.0
+      "rps": 31.339359940906675,
+      "p50": 15.0,
+      "p95": 24.0,
+      "p99": 39.0
     },
     "webhook_new": {
       "name": "webhook_new",
-      "requests": 4228,
+      "requests": 4070,
       "failures": 0,
-      "rps": 71.58104016330803,
-      "p50": 17.0,
+      "rps": 68.94659186999468,
+      "p50": 18.0,
       "p95": 28.0,
-      "p99": 43.0
+      "p99": 45.0
     },
     "Aggregated": {
       "name": "Aggregated",
       "requests": 5920,
       "failures": 0,
-      "rps": 100.2270004178769,
+      "rps": 100.28595181090135,
       "p50": 17.0,
-      "p95": 28.0,
+      "p95": 27.0,
       "p99": 43.0
     }
   },
@@ -50,9 +50,9 @@
     },
     {
       "id": "L2",
-      "name": "nothing lost",
-      "passed": false,
-      "detail": "events_in_db=4264, webhook_new=4228"
+      "name": "every acked event persisted",
+      "passed": true,
+      "detail": "acked=4107, found=4107, missing=0"
     },
     {
       "id": "L3",
@@ -64,7 +64,7 @@
       "id": "L4",
       "name": "fully delivered",
       "passed": true,
-      "detail": "pending=0, delivered=4264, dead=0"
+      "detail": "pending=0, delivered=4107, dead=0"
     },
     {
       "id": "L5",
@@ -74,19 +74,22 @@
     }
   ],
   "facts": {
-    "lost": -36,
+    "lost": 0,
     "duplicate_effects": 0,
-    "events_in_db": 4264,
-    "webhook_new_requests": 4228,
-    "webhook_duplicate_requests": 1692,
+    "acked_new_events": 4107,
+    "locust_webhook_new_requests": 4070,
+    "locust_csv_undercount": 37,
+    "events_in_db": 4107,
+    "unacked_events_in_db": 0,
+    "webhook_duplicate_requests": 1850,
     "locust_exit_code": 0,
-    "elapsed_seconds": 94.22,
+    "elapsed_seconds": 61.19,
     "drain_seconds": 0.01,
     "dead_rows_replayed": 0,
     "outbox_pending": 0,
-    "outbox_delivered": 4264,
+    "outbox_delivered": 4107,
     "outbox_dead": 0,
-    "merchant_unique": 4264,
+    "merchant_unique": 4107,
     "merchant_redundant_deliveries": 0,
     "max_fulfilments_per_payment": 1,
     "missing_at_merchant": 0,

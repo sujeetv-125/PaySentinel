@@ -1,4 +1,4 @@
-from scripts.load_report import parse_locust_stats, render_report
+from scripts.load_report import parse_acked_ids, parse_locust_stats, render_report
 
 
 def test_parse_locust_stats() -> None:
@@ -103,3 +103,9 @@ def test_render_report() -> None:
         "Sustained 98.7 req/s (target 100) for 60s: "
         "p95 31 ms, p99 58 ms, 0 failed, 0 lost, 0 duplicate effects."
     ) in report
+
+
+def test_parse_acked_ids() -> None:
+    text = "\nevt_b  \n   \n\tevt_a\t\r\n\nevt_c \n\n"
+
+    assert parse_acked_ids(text) == ["evt_b", "evt_a", "evt_c"]

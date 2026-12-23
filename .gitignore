@@ -4,3 +4,5 @@ __pycache__/
 .pytest_cache/
 .hypothesis/
 *.pyc
+reports/load/load_acked_ids.txt
+reports/load/*.csv

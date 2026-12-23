@@ -30,6 +30,11 @@ def _fmt_num(value: float | int) -> str:
     return str(value)
 
 
+def parse_acked_ids(text: str) -> list[str]:
+    """Return non-empty stripped event ID lines in order."""
+    return [line.strip() for line in text.splitlines() if line.strip()]
+
+
 def parse_locust_stats(csv_text: str) -> dict[str, dict]:
     """Parse Locust's load_stats.csv into a mapping keyed by row Name."""
     stats: dict[str, dict] = {}
