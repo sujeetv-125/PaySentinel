@@ -1,7 +1,7 @@
 {
   "config": {
     "payments": 1000,
-    "seed": 99,
+    "seed": 7,
     "db_wiped": true,
     "worker_replicas": 3,
     "delivery_replicas": 2,
@@ -26,24 +26,24 @@
     "delivery_replicas": 2,
     "sim_max_retries": 1,
     "sim_retry_backoff_ms": 100,
-    "events_generated": 1986,
-    "events_dropped": 399,
-    "events_duplicated": 456,
-    "events_gave_up": 0,
-    "delivery_failed_attempts": 402,
+    "events_generated": 1996,
+    "events_dropped": 429,
+    "events_duplicated": 457,
+    "events_gave_up": 196,
+    "delivery_failed_attempts": 539,
     "kills": 5,
     "app_outage_seconds": 8,
-    "repairs_made": 217,
-    "repairs_missing": 56,
-    "repairs_stale": 161,
+    "repairs_made": 309,
+    "repairs_missing": 96,
+    "repairs_stale": 213,
     "rate_limit_backoffs": 12,
-    "dead_rows_replayed": 5,
-    "merchant_unique": 1462,
-    "merchant_redundant_deliveries": 345,
+    "dead_rows_replayed": 3,
+    "merchant_unique": 1478,
+    "merchant_redundant_deliveries": 349,
     "converged": true,
-    "elapsed_seconds": 48.99,
-    "seed": 99,
-    "refunded_without_captured": 44
+    "elapsed_seconds": 49.17,
+    "seed": 7,
+    "refunded_without_captured": 49
   },
   "results": [
     {
@@ -62,7 +62,7 @@
       "id": "I3",
       "name": "all deliveries completed",
       "passed": true,
-      "detail": "pending=0, delivered=1462, dead=0"
+      "detail": "pending=0, delivered=1478, dead=0"
     },
     {
       "id": "I4",

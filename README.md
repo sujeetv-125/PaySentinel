@@ -105,3 +105,29 @@ python scripts/compare_truth.py
 - Reports are written to `reports/chaos_report.md` and `reports/chaos_report.json`.
 - `--skip-reconciler` runs a negative control without the reconciler, which must FAIL.
 - Latest result: (fill in after running)
+
+## Observability
+
+Start Prometheus and Grafana (opt-in Compose profile):
+
+```bash
+docker compose --profile monitoring up -d prometheus grafana
+```
+
+- Prometheus: http://localhost:9090 (scrapes `app:8000/metrics` every 5s)
+- Grafana: http://localhost:3000 (anonymous viewer enabled; admin password `admin`), dashboard **PaySentinel**
+
+| Metric | Meaning |
+| --- | --- |
+| `paysentinel_webhook_requests_total{result}` | Webhook requests counted by result (`accepted`, `duplicate`, `bad_signature`, `error`). |
+| `paysentinel_webhook_duration_seconds` | Histogram of webhook handler latency in seconds. |
+| `paysentinel_events_unprocessed` | Count of rows in `events` with `processed_at IS NULL`. |
+| `paysentinel_oldest_unprocessed_event_age_seconds` | Age in seconds of the oldest unprocessed event (`0` if none). |
+| `paysentinel_outbox_rows{status}` | Count of outbox rows by status (`pending`, `delivered`, `dead`). |
+| `paysentinel_oldest_pending_outbox_age_seconds` | Age in seconds of the oldest pending outbox row (`0` if none). |
+| `paysentinel_outbox_attempts_sum` | Sum of `attempts` across all outbox rows (incremented on both success and failure). |
+| `paysentinel_repairs{kind}` | Count of repair records by kind (`missing`, `stale`). |
+| `paysentinel_payments{state}` | Count of payments by state (`created`, `authorized`, `captured`, `refunded`, `failed`, `conflict`). |
+| `paysentinel_metrics_db_up` | `1` if the database metrics queries succeeded on the latest scrape, `0` otherwise. |
+
+Note: queue-lag, outbox, repair, and payment metrics are computed from the database at scrape time, while webhook metrics (`paysentinel_webhook_requests_total` and `paysentinel_webhook_duration_seconds`) are held in-process.
