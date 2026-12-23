@@ -1,0 +1,818 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PaySentinel</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --bg: #f5f7fa;
+      --surface: #ffffff;
+      --border: #dde3ea;
+      --text: #111827;
+      --muted: #5b6574;
+      --accent: #1d4ed8;
+      --accent-hover: #1e40af;
+      --ok-bg: #e7f6ec;
+      --ok-border: #86c99b;
+      --ok-text: #14532d;
+      --warn-bg: #fff6df;
+      --warn-border: #e5be5f;
+      --warn-text: #7c4a03;
+      --bad-bg: #fdeaea;
+      --bad-border: #e59696;
+      --bad-text: #7f1d1d;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      --sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      font-family: var(--sans);
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.45;
+    }
+
+    main {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 20px 18px 40px;
+    }
+
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 16px;
+    }
+
+    h1 {
+      margin: 0;
+      font-size: 1.45rem;
+      letter-spacing: -0.015em;
+    }
+
+    .subtitle {
+      font-size: 0.85rem;
+      color: var(--muted);
+    }
+
+    .banner {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 12px 16px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      margin-bottom: 18px;
+      font-weight: 600;
+    }
+
+    .banner.status-healthy {
+      background: var(--ok-bg);
+      border-color: var(--ok-border);
+      color: var(--ok-text);
+    }
+
+    .banner.status-draining {
+      background: var(--warn-bg);
+      border-color: var(--warn-border);
+      color: var(--warn-text);
+    }
+
+    .banner.status-attention,
+    .banner.status-db-down {
+      background: var(--bad-bg);
+      border-color: var(--bad-border);
+      color: var(--bad-text);
+    }
+
+    .banner-meta {
+      font-size: 0.82rem;
+      font-weight: 400;
+      opacity: 0.9;
+      font-variant-numeric: tabular-nums;
+    }
+
+    section {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 16px;
+      margin-bottom: 16px;
+    }
+
+    .section-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+
+    h2 {
+      margin: 0;
+      font-size: 1rem;
+      font-weight: 650;
+    }
+
+    .counter-groups {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 14px;
+    }
+
+    .counter-group {
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 12px;
+      background: #fafbfd;
+    }
+
+    .counter-group h3 {
+      margin: 0 0 10px;
+      font-size: 0.78rem;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--muted);
+    }
+
+    .metrics-list {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px 12px;
+      margin: 0;
+    }
+
+    .metric-label {
+      font-size: 0.78rem;
+      color: var(--muted);
+    }
+
+    .metric-value {
+      font-size: 1.25rem;
+      font-weight: 650;
+      font-variant-numeric: tabular-nums;
+      margin-top: 1px;
+    }
+
+    .metric-value.dead-nonzero {
+      color: var(--bad-text);
+    }
+
+    .states-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+      gap: 10px;
+    }
+
+    .state-card {
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 10px 12px;
+      background: #fafbfd;
+    }
+
+    .state-name {
+      font-size: 0.78rem;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+
+    .state-count {
+      font-size: 1.35rem;
+      font-weight: 650;
+      font-variant-numeric: tabular-nums;
+      margin-top: 2px;
+    }
+
+    button {
+      font-family: var(--sans);
+      font-size: 0.82rem;
+      font-weight: 600;
+      padding: 6px 12px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      cursor: pointer;
+    }
+
+    button:hover:not(:disabled) {
+      background: #f1f5f9;
+    }
+
+    button.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #ffffff;
+    }
+
+    button.primary:hover:not(:disabled) {
+      background: var(--accent-hover);
+      border-color: var(--accent-hover);
+    }
+
+    button:disabled {
+      opacity: 0.6;
+      cursor: not-allowed;
+    }
+
+    .table-wrap {
+      overflow-x: auto;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.84rem;
+    }
+
+    th,
+    td {
+      text-align: left;
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+
+    th {
+      font-size: 0.75rem;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+      font-weight: 600;
+      white-space: nowrap;
+    }
+
+    tr:last-child td {
+      border-bottom: none;
+    }
+
+    .mono {
+      font-family: var(--mono);
+      font-size: 0.8rem;
+      word-break: break-all;
+    }
+
+    .num {
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    .muted {
+      color: var(--muted);
+    }
+
+    .action-msg {
+      font-size: 0.82rem;
+      color: var(--muted);
+      margin: 0 0 10px;
+    }
+
+    .action-msg.error {
+      color: var(--bad-text);
+    }
+
+    .lookup-form {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+
+    .lookup-form input[type="text"] {
+      flex: 1 1 260px;
+      min-width: 200px;
+      font-family: var(--mono);
+      font-size: 0.88rem;
+      padding: 7px 10px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      color: var(--text);
+      background: var(--surface);
+    }
+
+    pre {
+      margin: 0;
+      padding: 12px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: #f8fafc;
+      font-family: var(--mono);
+      font-size: 0.8rem;
+      overflow-x: auto;
+      max-height: 420px;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>PaySentinel</h1>
+      <span class="subtitle">Ops Dashboard &middot; Polls every 3s &middot; Local/internal use only</span>
+    </header>
+
+    <div id="status-banner" class="banner" role="status" aria-live="polite">
+      <span id="status-text">loading</span>
+      <span id="status-updated" class="banner-meta">Waiting for first poll</span>
+    </div>
+
+    <section aria-labelledby="counters-heading">
+      <div class="section-header">
+        <h2 id="counters-heading">Pipeline Counters</h2>
+      </div>
+      <div class="counter-groups">
+        <div class="counter-group">
+          <h3>Events</h3>
+          <div class="metrics-list">
+            <div>
+              <div class="metric-label">Total</div>
+              <div class="metric-value" id="events-total">-</div>
+            </div>
+            <div>
+              <div class="metric-label">Unprocessed</div>
+              <div class="metric-value" id="events-unprocessed">-</div>
+            </div>
+            <div>
+              <div class="metric-label">Oldest unprocessed age</div>
+              <div class="metric-value" id="events-oldest-age">-</div>
+            </div>
+          </div>
+        </div>
+        <div class="counter-group">
+          <h3>Outbox</h3>
+          <div class="metrics-list">
+            <div>
+              <div class="metric-label">Pending</div>
+              <div class="metric-value" id="outbox-pending">-</div>
+            </div>
+            <div>
+              <div class="metric-label">Delivered</div>
+              <div class="metric-value" id="outbox-delivered">-</div>
+            </div>
+            <div>
+              <div class="metric-label">Dead</div>
+              <div class="metric-value" id="outbox-dead">-</div>
+            </div>
+            <div>
+              <div class="metric-label">Oldest pending age</div>
+              <div class="metric-value" id="outbox-oldest-age">-</div>
+            </div>
+          </div>
+        </div>
+        <div class="counter-group">
+          <h3>Repairs</h3>
+          <div class="metrics-list">
+            <div>
+              <div class="metric-label">Total</div>
+              <div class="metric-value" id="repairs-total">-</div>
+            </div>
+            <div>
+              <div class="metric-label">Missing</div>
+              <div class="metric-value" id="repairs-missing">-</div>
+            </div>
+            <div>
+              <div class="metric-label">Stale</div>
+              <div class="metric-value" id="repairs-stale">-</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section aria-labelledby="states-heading">
+      <div class="section-header">
+        <h2 id="states-heading">Payments by State</h2>
+      </div>
+      <div id="payments-states" class="states-grid"></div>
+    </section>
+
+    <section aria-labelledby="dead-heading">
+      <div class="section-header">
+        <h2 id="dead-heading">Dead-Letter Outbox</h2>
+        <button id="replay-all-btn" type="button" class="primary">Replay all dead</button>
+      </div>
+      <p id="dlq-message" class="action-msg" hidden></p>
+      <div id="dlq-container" class="table-wrap">
+        <p class="muted">Loading...</p>
+      </div>
+    </section>
+
+    <section aria-labelledby="repairs-heading">
+      <div class="section-header">
+        <h2 id="repairs-heading">Recent Repairs (latest 20)</h2>
+      </div>
+      <p id="repairs-message" class="action-msg" hidden></p>
+      <div id="repairs-container" class="table-wrap">
+        <p class="muted">Loading...</p>
+      </div>
+    </section>
+
+    <section aria-labelledby="lookup-heading">
+      <div class="section-header">
+        <h2 id="lookup-heading">Payment Lookup</h2>
+      </div>
+      <form id="lookup-form" class="lookup-form">
+        <input id="lookup-input" type="text" placeholder="Enter gateway payment id (razorpay)" aria-label="Payment ID">
+        <button id="lookup-btn" type="submit" class="primary">Lookup</button>
+      </form>
+      <pre id="lookup-result" class="muted">Enter a payment id and click Lookup.</pre>
+    </section>
+  </main>
+
+  <script>
+    (function () {
+      "use strict";
+
+      var PAYMENT_STATES = ["created", "authorized", "captured", "refunded", "failed", "conflict"];
+      var POLL_MS = 3000;
+      var pollInFlight = false;
+
+      var statusBanner = document.getElementById("status-banner");
+      var statusText = document.getElementById("status-text");
+      var statusUpdated = document.getElementById("status-updated");
+
+      var eventsTotalEl = document.getElementById("events-total");
+      var eventsUnprocessedEl = document.getElementById("events-unprocessed");
+      var eventsOldestAgeEl = document.getElementById("events-oldest-age");
+      var outboxPendingEl = document.getElementById("outbox-pending");
+      var outboxDeliveredEl = document.getElementById("outbox-delivered");
+      var outboxDeadEl = document.getElementById("outbox-dead");
+      var outboxOldestAgeEl = document.getElementById("outbox-oldest-age");
+      var repairsTotalEl = document.getElementById("repairs-total");
+      var repairsMissingEl = document.getElementById("repairs-missing");
+      var repairsStaleEl = document.getElementById("repairs-stale");
+
+      var paymentsStatesEl = document.getElementById("payments-states");
+      var replayAllBtn = document.getElementById("replay-all-btn");
+      var dlqMessageEl = document.getElementById("dlq-message");
+      var dlqContainerEl = document.getElementById("dlq-container");
+      var repairsMessageEl = document.getElementById("repairs-message");
+      var repairsContainerEl = document.getElementById("repairs-container");
+
+      var lookupForm = document.getElementById("lookup-form");
+      var lookupInput = document.getElementById("lookup-input");
+      var lookupBtn = document.getElementById("lookup-btn");
+      var lookupResultEl = document.getElementById("lookup-result");
+
+      function formatAge(seconds) {
+        var val = Number(seconds);
+        if (!Number.isFinite(val) || val < 0) {
+          return "-";
+        }
+        if (val < 60) {
+          return val.toFixed(1) + "s";
+        }
+        var minutes = Math.floor(val / 60);
+        var rem = Math.round(val % 60);
+        return minutes + "m " + rem + "s";
+      }
+
+      function setMessage(el, text, isError) {
+        if (!text) {
+          el.textContent = "";
+          el.hidden = true;
+          el.className = "action-msg";
+          return;
+        }
+        el.textContent = text;
+        el.hidden = false;
+        el.className = isError ? "action-msg error" : "action-msg";
+      }
+
+      function setStatusBanner(state, detail) {
+        var cssClass = "banner";
+        if (state === "healthy") {
+          cssClass += " status-healthy";
+        } else if (state === "draining") {
+          cssClass += " status-draining";
+        } else if (state === "attention") {
+          cssClass += " status-attention";
+        } else if (state === "db down") {
+          cssClass += " status-db-down";
+        }
+        statusBanner.className = cssClass;
+        statusText.textContent = state;
+        statusUpdated.textContent = detail;
+      }
+
+      function renderStates(paymentsByState) {
+        var nodes = [];
+        for (var i = 0; i < PAYMENT_STATES.length; i++) {
+          var name = PAYMENT_STATES[i];
+          var card = document.createElement("div");
+          card.className = "state-card";
+
+          var label = document.createElement("div");
+          label.className = "state-name";
+          label.textContent = name;
+
+          var count = document.createElement("div");
+          count.className = "state-count";
+          var value = paymentsByState && paymentsByState[name] !== undefined ? paymentsByState[name] : "-";
+          count.textContent = String(value);
+
+          card.appendChild(label);
+          card.appendChild(count);
+          nodes.push(card);
+        }
+        paymentsStatesEl.replaceChildren.apply(paymentsStatesEl, nodes);
+      }
+
+      function renderSummary(data) {
+        var timestamp = new Date().toLocaleTimeString();
+        if (!data || data.db_up !== true) {
+          setStatusBanner("db down", "Updated " + timestamp);
+          return;
+        }
+
+        var unprocessed = Number(data.events.unprocessed || 0);
+        var pending = Number(data.outbox.pending || 0);
+        var dead = Number(data.outbox.dead || 0);
+
+        var status;
+        if (dead > 0) {
+          status = "attention";
+        } else if (unprocessed > 0 || pending > 0) {
+          status = "draining";
+        } else {
+          status = "healthy";
+        }
+        setStatusBanner(status, "Updated " + timestamp);
+
+        eventsTotalEl.textContent = String(data.events.total);
+        eventsUnprocessedEl.textContent = String(unprocessed);
+        eventsOldestAgeEl.textContent = formatAge(data.events.oldest_unprocessed_age_seconds);
+
+        outboxPendingEl.textContent = String(pending);
+        outboxDeliveredEl.textContent = String(data.outbox.delivered);
+        outboxDeadEl.textContent = String(dead);
+        outboxDeadEl.className = dead > 0 ? "metric-value dead-nonzero" : "metric-value";
+        outboxOldestAgeEl.textContent = formatAge(data.outbox.oldest_pending_age_seconds);
+
+        repairsTotalEl.textContent = String(data.repairs.total);
+        repairsMissingEl.textContent = String(data.repairs.missing);
+        repairsStaleEl.textContent = String(data.repairs.stale);
+
+        renderStates(data.payments_by_state);
+      }
+
+      function createCell(text, className) {
+        var td = document.createElement("td");
+        if (className) {
+          td.className = className;
+        }
+        td.textContent = text;
+        return td;
+      }
+
+      function renderEmpty(container, text) {
+        var p = document.createElement("p");
+        p.className = "muted";
+        p.textContent = text;
+        container.replaceChildren(p);
+      }
+
+      function renderDeadRows(rows) {
+        if (!Array.isArray(rows) || rows.length === 0) {
+          renderEmpty(dlqContainerEl, "none");
+          return;
+        }
+
+        var table = document.createElement("table");
+        var thead = document.createElement("thead");
+        var headRow = document.createElement("tr");
+        var headers = ["ID", "Idempotency Key", "Attempts", "Last Error", "Action"];
+        for (var i = 0; i < headers.length; i++) {
+          var th = document.createElement("th");
+          th.textContent = headers[i];
+          headRow.appendChild(th);
+        }
+        thead.appendChild(headRow);
+        table.appendChild(thead);
+
+        var tbody = document.createElement("tbody");
+        for (var j = 0; j < rows.length; j++) {
+          var row = rows[j];
+          var tr = document.createElement("tr");
+
+          tr.appendChild(createCell(String(row.id), "mono"));
+          tr.appendChild(createCell(String(row.idempotency_key), "mono"));
+          tr.appendChild(createCell(String(row.attempts), "num"));
+          tr.appendChild(createCell(row.last_error ? String(row.last_error) : "", "mono"));
+
+          var actionTd = document.createElement("td");
+          var btn = document.createElement("button");
+          btn.type = "button";
+          btn.textContent = "Replay";
+          btn.addEventListener("click", (function (outboxId, button) {
+            return function () {
+              replayOne(outboxId, button);
+            };
+          })(row.id, btn));
+          actionTd.appendChild(btn);
+          tr.appendChild(actionTd);
+
+          tbody.appendChild(tr);
+        }
+        table.appendChild(tbody);
+        dlqContainerEl.replaceChildren(table);
+      }
+
+      function renderRepairs(rows) {
+        if (!Array.isArray(rows) || rows.length === 0) {
+          renderEmpty(repairsContainerEl, "none");
+          return;
+        }
+
+        var table = document.createElement("table");
+        var thead = document.createElement("thead");
+        var headRow = document.createElement("tr");
+        var headers = ["Created At", "Payment ID", "Kind", "State Before", "Gateway Status", "Event ID"];
+        for (var i = 0; i < headers.length; i++) {
+          var th = document.createElement("th");
+          th.textContent = headers[i];
+          headRow.appendChild(th);
+        }
+        thead.appendChild(headRow);
+        table.appendChild(thead);
+
+        var tbody = document.createElement("tbody");
+        for (var j = 0; j < rows.length; j++) {
+          var row = rows[j];
+          var tr = document.createElement("tr");
+
+          tr.appendChild(createCell(row.created_at ? String(row.created_at) : "", "mono"));
+          tr.appendChild(createCell(row.gateway_payment_id ? String(row.gateway_payment_id) : "", "mono"));
+          tr.appendChild(createCell(row.kind ? String(row.kind) : "", ""));
+          tr.appendChild(createCell(row.state_before ? String(row.state_before) : "", ""));
+          tr.appendChild(createCell(row.gateway_status ? String(row.gateway_status) : "", ""));
+          tr.appendChild(createCell(row.event_id ? String(row.event_id) : "", "mono"));
+
+          tbody.appendChild(tr);
+        }
+        table.appendChild(tbody);
+        repairsContainerEl.replaceChildren(table);
+      }
+
+      async function fetchSummary() {
+        try {
+          var res = await fetch("/dashboard/summary", { cache: "no-store" });
+          var data = null;
+          try {
+            data = await res.json();
+          } catch (_err) {
+            data = null;
+          }
+          if (!res.ok) {
+            setStatusBanner("db down", "HTTP " + res.status + " at " + new Date().toLocaleTimeString());
+            return;
+          }
+          renderSummary(data);
+        } catch (_err) {
+          setStatusBanner("db down", "Fetch failed at " + new Date().toLocaleTimeString());
+        }
+      }
+
+      async function fetchDeadOutbox() {
+        try {
+          var res = await fetch("/outbox?status=dead&limit=100", { cache: "no-store" });
+          if (!res.ok) {
+            renderEmpty(dlqContainerEl, "Error loading dead-letter rows (HTTP " + res.status + ")");
+            return;
+          }
+          var rows = await res.json();
+          renderDeadRows(rows);
+        } catch (_err) {
+          renderEmpty(dlqContainerEl, "Error loading dead-letter rows");
+        }
+      }
+
+      async function fetchRepairs() {
+        try {
+          var res = await fetch("/repairs?limit=20", { cache: "no-store" });
+          if (!res.ok) {
+            setMessage(repairsMessageEl, "Failed to load repairs (HTTP " + res.status + ").", true);
+            return;
+          }
+          setMessage(repairsMessageEl, "", false);
+          var rows = await res.json();
+          renderRepairs(rows);
+        } catch (_err) {
+          setMessage(repairsMessageEl, "Failed to load repairs.", true);
+        }
+      }
+
+      async function poll() {
+        if (pollInFlight) {
+          return;
+        }
+        pollInFlight = true;
+        try {
+          await Promise.all([fetchSummary(), fetchDeadOutbox(), fetchRepairs()]);
+        } finally {
+          pollInFlight = false;
+        }
+      }
+
+      async function replayOne(outboxId, button) {
+        button.disabled = true;
+        setMessage(dlqMessageEl, "Replaying " + outboxId + "...", false);
+        try {
+          var res = await fetch("/outbox/" + encodeURIComponent(String(outboxId)) + "/replay", {
+            method: "POST"
+          });
+          var body = "";
+          try {
+            body = await res.text();
+          } catch (_err) {
+            body = "";
+          }
+          if (!res.ok) {
+            setMessage(dlqMessageEl, "Replay failed (HTTP " + res.status + "): " + body, true);
+          } else {
+            setMessage(dlqMessageEl, "Replayed " + outboxId + ".", false);
+          }
+        } catch (_err) {
+          setMessage(dlqMessageEl, "Replay request failed for " + outboxId + ".", true);
+        } finally {
+          button.disabled = false;
+          await poll();
+        }
+      }
+
+      async function replayAllDead() {
+        replayAllBtn.disabled = true;
+        setMessage(dlqMessageEl, "Replaying all dead rows...", false);
+        try {
+          var res = await fetch("/outbox/replay-dead", { method: "POST" });
+          if (!res.ok) {
+            setMessage(dlqMessageEl, "Replay all failed (HTTP " + res.status + ").", true);
+          } else {
+            var data = await res.json();
+            setMessage(dlqMessageEl, "Replayed " + String(data.replayed) + " dead row(s).", false);
+          }
+        } catch (_err) {
+          setMessage(dlqMessageEl, "Replay all request failed.", true);
+        } finally {
+          replayAllBtn.disabled = false;
+          await poll();
+        }
+      }
+
+      async function lookupPayment(event) {
+        event.preventDefault();
+        var paymentId = lookupInput.value.trim();
+        if (!paymentId) {
+          lookupResultEl.className = "muted";
+          lookupResultEl.textContent = "Please enter a payment id.";
+          return;
+        }
+        lookupBtn.disabled = true;
+        lookupResultEl.className = "muted";
+        lookupResultEl.textContent = "Loading...";
+        try {
+          var url = "/payments/" + encodeURIComponent(paymentId) + "?gateway=razorpay";
+          var res = await fetch(url, { cache: "no-store" });
+          var rawText = await res.text();
+          if (!res.ok) {
+            lookupResultEl.className = "";
+            lookupResultEl.textContent = "HTTP " + res.status + (res.statusText ? " " + res.statusText : "") + (rawText ? "\n" + rawText : "");
+            return;
+          }
+          var parsed = JSON.parse(rawText);
+          lookupResultEl.className = "";
+          lookupResultEl.textContent = JSON.stringify(parsed, null, 2);
+        } catch (_err) {
+          lookupResultEl.className = "";
+          lookupResultEl.textContent = "Lookup failed.";
+        } finally {
+          lookupBtn.disabled = false;
+        }
+      }
+
+      renderStates(null);
+      replayAllBtn.addEventListener("click", replayAllDead);
+      lookupForm.addEventListener("submit", lookupPayment);
+      poll();
+      window.setInterval(poll, POLL_MS);
+    })();
+  </script>
+</body>
+</html>

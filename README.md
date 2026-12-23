@@ -132,6 +132,19 @@ docker compose --profile monitoring up -d prometheus grafana
 
 Note: queue-lag, outbox, repair, and payment metrics are computed from the database at scrape time, while webhook metrics (`paysentinel_webhook_requests_total` and `paysentinel_webhook_duration_seconds`) are held in-process.
 
+## Dashboard
+
+A single-page ops dashboard is served by the app at http://localhost:8000/dashboard (polling every 3 seconds).
+
+- **Status banner**: Shows `healthy` (`db_up` with no unprocessed events, pending outbox rows, or dead rows), `draining` (unprocessed events or pending outbox rows with no dead rows), `attention` (one or more dead outbox rows), or `db down` (`db_up` is false or the summary request fails).
+- **Pipeline counters**: Events (`total`, `unprocessed`, oldest unprocessed age), outbox (`pending`, `delivered`, `dead`, oldest pending age), and repairs (`total`, `missing`, `stale`).
+- **Payments by state**: Counts for all six states (`created`, `authorized`, `captured`, `refunded`, `failed`, `conflict`).
+- **Dead-letter outbox**: Lists dead rows (`id`, `idempotency_key`, `attempts`, `last_error`) from `GET /outbox?status=dead&limit=100` with a **Replay** button per row (`POST /outbox/{id}/replay`) and a **Replay all dead** button (`POST /outbox/replay-dead`).
+- **Recent repairs**: Latest 20 rows from `GET /repairs?limit=20`.
+- **Payment lookup**: Queries `GET /payments/{id}?gateway=razorpay` and displays the pretty-printed JSON result or the HTTP error status.
+
+Note: the dashboard has no authentication and is intended for local/internal use only.
+
 ## Load testing
 
 Locust runs inside Docker via the `loadtest` profile (no extra Python packages needed on the host). The target request rate is `--users` × `--rate-per-user` req/s.
