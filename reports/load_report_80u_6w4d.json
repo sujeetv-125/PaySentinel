@@ -1,0 +1,100 @@
+{
+  "config": {
+    "label": "80u_6w4d",
+    "users": 80,
+    "rate_per_user": 5.0,
+    "target_rps": 400.0,
+    "duration": 60,
+    "workers": 6,
+    "delivery_workers": 4,
+    "drain_timeout": 120,
+    "merchant_faults": false,
+    "merchant_fail_rate": 0.0,
+    "merchant_ack_loss_rate": 0.0
+  },
+  "stats": {
+    "webhook_duplicate": {
+      "name": "webhook_duplicate",
+      "requests": 6983,
+      "failures": 0,
+      "rps": 117.39202268959401,
+      "p50": 50.0,
+      "p95": 170.0,
+      "p99": 260.0
+    },
+    "webhook_new": {
+      "name": "webhook_new",
+      "requests": 16448,
+      "failures": 0,
+      "rps": 276.50923517090683,
+      "p50": 54.0,
+      "p95": 180.0,
+      "p99": 280.0
+    },
+    "Aggregated": {
+      "name": "Aggregated",
+      "requests": 23431,
+      "failures": 0,
+      "rps": 393.90125786050083,
+      "p50": 53.0,
+      "p95": 180.0,
+      "p99": 280.0
+    }
+  },
+  "checks": [
+    {
+      "id": "L1",
+      "name": "no failed requests",
+      "passed": true,
+      "detail": "0 failures"
+    },
+    {
+      "id": "L2",
+      "name": "every acked event persisted",
+      "passed": true,
+      "detail": "acked=16548, found=16548, missing=0"
+    },
+    {
+      "id": "L3",
+      "name": "fully processed",
+      "passed": true,
+      "detail": "0 unprocessed"
+    },
+    {
+      "id": "L4",
+      "name": "fully delivered",
+      "passed": true,
+      "detail": "pending=0, delivered=16568, dead=0"
+    },
+    {
+      "id": "L5",
+      "name": "no duplicate effects",
+      "passed": true,
+      "detail": "max_fulfilments=1, dup_violations=0, missing_keys=0, unexpected_keys=0"
+    }
+  ],
+  "facts": {
+    "lost": 0,
+    "duplicate_effects": 0,
+    "acked_new_events": 16548,
+    "locust_webhook_new_requests": 16448,
+    "locust_csv_undercount": 100,
+    "events_in_db": 16568,
+    "unacked_events_in_db": 20,
+    "webhook_duplicate_requests": 6983,
+    "locust_exit_code": 0,
+    "elapsed_seconds": 62.47,
+    "drain_seconds": 101.61,
+    "dead_rows_replayed": 0,
+    "outbox_pending": 0,
+    "outbox_delivered": 16568,
+    "outbox_dead": 0,
+    "merchant_unique": 16568,
+    "merchant_redundant_deliveries": 0,
+    "max_fulfilments_per_payment": 1,
+    "missing_at_merchant": 0,
+    "unexpected_at_merchant": 0,
+    "worker_replicas": 6,
+    "delivery_replicas": 4
+  }
+}
