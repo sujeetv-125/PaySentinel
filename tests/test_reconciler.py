@@ -96,6 +96,8 @@ def make_gateway(
     def handler(request: httpx.Request) -> httpx.Response:
         if calls is not None:
             calls.append(request)
+        if request.url.path == "/v1/refunds":
+            return httpx.Response(200, json={"entity": "collection", "count": 0, "items": []})
         if request.method != "GET" or request.url.path != "/v1/payments":
             return httpx.Response(404, json={"error": "not_found"})
         count = int(request.url.params.get("count", 10))
@@ -327,41 +329,59 @@ def test_skips_payment_with_unprocessed_events() -> None:
             _cleanup(conn, pid)
 
 
-def test_skips_conflict() -> None:
+def test_late_authorization_is_repaired() -> None:
     pid = _new_payment_id()
     with psycopg.connect(get_settings().DATABASE_URL, autocommit=True) as conn:
         try:
-            insert_event(conn, pid, "payment.captured")
             insert_event(conn, pid, "payment.failed")
             run_async(drain)
-
-            state = conn.execute(
-                """
-                SELECT state FROM payments
-                WHERE gateway = 'test' AND gateway_payment_id = %s
-                """,
-                (pid,),
-            ).fetchone()[0]
-            assert state == "conflict"
 
             async def _step(pool: AsyncConnectionPool) -> dict:
                 async with make_gateway([gw_item(pid, "captured")]) as client:
                     return await rec(pool, client)
 
-            stats = run_async(_step)
-            assert stats["skipped_conflict"] == 1
-
-            reconciler_events = conn.execute(
-                """
-                SELECT COUNT(*) FROM events
-                WHERE gateway = 'test'
-                  AND gateway_payment_id = %s
-                  AND source = 'reconciler'
-                """,
+            assert run_async(_step)["repaired_stale"] == 1
+            run_async(drain)
+            state = conn.execute(
+                "SELECT state FROM payments WHERE gateway = 'test' AND gateway_payment_id = %s",
                 (pid,),
             ).fetchone()[0]
-            assert reconciler_events == 0
+            assert state == "captured"
         finally:
+            _cleanup(conn, pid)
+
+
+def test_refund_on_a_payment_outside_the_window_is_repaired() -> None:
+    pid = _new_payment_id()
+    refund = {"id": f"rfnd_{pid}", "amount": 100, "payment_id": pid, "status": "processed"}
+    item = {**gw_item(pid, "captured"), "amount_refunded": 100}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/refunds":
+            return httpx.Response(200, json={"items": [refund]})
+        if request.url.path == f"/v1/payments/{pid}":
+            return httpx.Response(200, json=item)
+        return httpx.Response(200, json={"items": []})  # too old to be listed
+
+    with psycopg.connect(get_settings().DATABASE_URL, autocommit=True) as conn:
+        try:
+            insert_event(conn, pid, "payment.captured")
+            run_async(drain)
+
+            async def _step(pool: AsyncConnectionPool) -> dict:
+                async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+                    return await rec(pool, client)
+
+            assert run_async(_step)["repaired_stale"] == 1
+            run_async(drain)
+            row = conn.execute(
+                "SELECT state, refunded_paise FROM payments WHERE gateway = 'test' AND gateway_payment_id = %s",
+                (pid,),
+            ).fetchone()
+            assert row == ("partially_refunded", 100)
+            assert run_async(_step)["repaired_stale"] == 0
+        finally:
+            conn.execute("DELETE FROM refunds WHERE gateway_payment_id = %s", (pid,))
             _cleanup(conn, pid)
 
 

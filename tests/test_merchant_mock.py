@@ -48,7 +48,7 @@ def _reset_merchant():
 
 def test_valid_signature_processed() -> None:
     body = json.dumps(
-        {"gateway_payment_id": "pay_1", "to_state": "authorized"}
+        {"idempotency_key": "test:pay_1:v1", "gateway_payment_id": "pay_1", "to_state": "authorized"}
     ).encode()
     resp = client.post(
         "/events", content=body, headers=_signed_headers("test:pay_1:v1", body)
@@ -62,7 +62,7 @@ def test_valid_signature_processed() -> None:
 
 def test_duplicate_key_not_reapplied() -> None:
     body = json.dumps(
-        {"gateway_payment_id": "pay_2", "to_state": "captured"}
+        {"idempotency_key": "test:pay_2:v1", "gateway_payment_id": "pay_2", "to_state": "captured"}
     ).encode()
     headers = _signed_headers("test:pay_2:v1", body)
 
@@ -82,7 +82,7 @@ def test_duplicate_key_not_reapplied() -> None:
 
 def test_bad_signature_rejected() -> None:
     body = json.dumps(
-        {"gateway_payment_id": "pay_3", "to_state": "authorized"}
+        {"idempotency_key": "test:pay_3:v1", "gateway_payment_id": "pay_3", "to_state": "authorized"}
     ).encode()
     headers = _signed_headers("test:pay_3:v1", body, signature="bad_sig")
 
@@ -96,7 +96,7 @@ def test_bad_signature_rejected() -> None:
 
 def test_stale_timestamp_rejected() -> None:
     body = json.dumps(
-        {"gateway_payment_id": "pay_4", "to_state": "authorized"}
+        {"idempotency_key": "test:pay_4:v1", "gateway_payment_id": "pay_4", "to_state": "authorized"}
     ).encode()
     stale_ts = str(int(time.time()) - 1000)
     headers = _signed_headers("test:pay_4:v1", body, timestamp=stale_ts)
@@ -108,7 +108,7 @@ def test_stale_timestamp_rejected() -> None:
 
 def test_ack_loss_still_records_once() -> None:
     body = json.dumps(
-        {"gateway_payment_id": "pay_5", "to_state": "captured"}
+        {"idempotency_key": "test:pay_5:v1", "gateway_payment_id": "pay_5", "to_state": "captured"}
     ).encode()
     client.post("/admin/config", json={"ack_loss_rate": 1.0})
 
@@ -132,7 +132,7 @@ def test_ack_loss_still_records_once() -> None:
 
 def test_fail_rate_rejects_before_recording() -> None:
     body = json.dumps(
-        {"gateway_payment_id": "pay_6", "to_state": "captured"}
+        {"idempotency_key": "test:pay_6:v1", "gateway_payment_id": "pay_6", "to_state": "captured"}
     ).encode()
     client.post("/admin/config", json={"fail_rate": 1.0})
 
@@ -141,3 +141,14 @@ def test_fail_rate_rejects_before_recording() -> None:
     )
     assert resp.status_code == 500
     assert client.get("/received").json()["unique"] == 0
+
+
+def test_unsigned_header_cannot_replay_a_delivery() -> None:
+    body = json.dumps(
+        {"idempotency_key": "test:pay_7:v1", "gateway_payment_id": "pay_7", "to_state": "captured"}
+    ).encode()
+    assert client.post("/events", content=body, headers=_signed_headers("test:pay_7:v1", body)).status_code == 200
+
+    replay = client.post("/events", content=body, headers=_signed_headers("another-key", body))
+    assert replay.status_code == 400
+    assert client.get("/received").json()["fulfilments"]["pay_7"] == 1

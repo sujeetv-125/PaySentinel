@@ -1,0 +1,39 @@
+# Public demo on top of the production stack: simulated payments only.
+# Use a separate server or at least a separate .env, leave RAZORPAY_KEY_ID
+# empty and set MERCHANT_WEBHOOK_URL=http://merchant:9000/events
+#   docker compose -f docker-compose.prod.yml -f docker-compose.demo.yml up -d --build
+name: paysentinel-demo
+
+services:
+  app:
+    environment:
+      DEMO_MODE: "true"
+      DEMO_SIMULATOR_URL: http://simulator:9100
+      DEMO_MERCHANT_URL: http://merchant:9000
+
+  delivery:
+    environment:
+      MERCHANT_WEBHOOK_URL: http://merchant:9000/events
+      DELIVERY_BACKOFF_CAP: "10"
+      DELIVERY_LEASE_SECONDS: "10"
+
+  reconciler:
+    environment:
+      GATEWAY_API_BASE_URL: http://simulator:9100
+      RECONCILE_INTERVAL: "5"
+      RECONCILE_MIN_AGE_SECONDS: "10"
+
+  simulator:
+    build: .
+    restart: unless-stopped
+    command: ["uvicorn", "simulator.main:app", "--host", "0.0.0.0", "--port", "9100"]
+    environment:
+      SIM_TARGET_URL: http://app:8000/webhooks/razorpay
+      SIM_WEBHOOK_SECRET: ${RAZORPAY_WEBHOOK_SECRET}
+
+  merchant:
+    build: .
+    restart: unless-stopped
+    command: ["uvicorn", "merchant_mock.main:app", "--host", "0.0.0.0", "--port", "9000"]
+    environment:
+      MERCHANT_WEBHOOK_SECRET: ${MERCHANT_WEBHOOK_SECRET}

@@ -4,6 +4,8 @@ from fastapi import APIRouter
 from fastapi.responses import HTMLResponse, JSONResponse
 
 from app import db
+from app.config import get_settings
+from app.state_machine import STATES
 
 router = APIRouter()
 
@@ -11,7 +13,7 @@ DASHBOARD_HTML_PATH = Path(__file__).resolve().parent / "static" / "dashboard.ht
 
 OUTBOX_STATUSES = ("pending", "delivered", "dead")
 REPAIR_KINDS = ("missing", "stale")
-PAYMENT_STATES = ("created", "authorized", "captured", "refunded", "failed", "conflict")
+PAYMENT_STATES = STATES
 
 
 @router.get("/dashboard", response_class=HTMLResponse)
@@ -39,10 +41,13 @@ async def dashboard_summary():
                 SELECT COUNT(*),
                        COALESCE(EXTRACT(EPOCH FROM (now() - MIN(received_at))), 0)
                 FROM events
-                WHERE processed_at IS NULL
+                WHERE processed_at IS NULL AND dead_at IS NULL
                 """
             )
             unprocessed_count, oldest_unprocessed_age = await cursor.fetchone()
+
+            cursor = await conn.execute("SELECT COUNT(*) FROM events WHERE dead_at IS NOT NULL")
+            (events_dead,) = await cursor.fetchone()
 
             cursor = await conn.execute(
                 "SELECT status, COUNT(*) FROM outbox GROUP BY status"
@@ -79,10 +84,12 @@ async def dashboard_summary():
 
     return {
         "db_up": True,
+        "demo_mode": get_settings().DEMO_MODE,
         "payments_by_state": payment_counts,
         "events": {
             "total": int(events_total),
             "unprocessed": int(unprocessed_count),
+            "dead": int(events_dead),
             "oldest_unprocessed_age_seconds": float(oldest_unprocessed_age),
         },
         "outbox": {

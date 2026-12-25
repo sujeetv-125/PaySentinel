@@ -2,7 +2,7 @@ import itertools
 
 import pytest
 
-from app.state_machine import EVENT_TO_STATE, apply_event, fold_events
+from app.state_machine import apply_event, fold_events, refund_progress
 
 
 def test_normal_lifecycle():
@@ -35,19 +35,27 @@ def test_failed_from_created():
     assert result.outcome == "applied"
 
 
-def test_failed_after_captured_is_conflict():
-    assert fold_events(["payment.captured", "payment.failed"]) == "conflict"
+def test_late_authorization_moves_failed_forward() -> None:
+    assert fold_events(["payment.failed", "payment.authorized", "payment.captured"]) == "captured"
+    assert fold_events(["payment.captured", "payment.failed"]) == "captured"
 
 
-def test_captured_after_failed_is_conflict():
-    assert fold_events(["payment.failed", "payment.captured"]) == "conflict"
+def test_partial_refund_is_not_a_full_refund() -> None:
+    result = apply_event("captured", "refund.processed", partial=True)
+    assert result.new_state == "partially_refunded"
+    assert apply_event(result.new_state, "refund.processed").new_state == "refunded"
+    assert apply_event("refunded", "refund.processed", partial=True).changed is False
 
 
-def test_conflict_is_absorbing():
-    for event_type in EVENT_TO_STATE:
-        result = apply_event("conflict", event_type)
-        assert result.new_state == "conflict"
-        assert result.changed is False
+def test_refund_progress_is_independent_of_arrival_order() -> None:
+    first = {"status": "captured", "refund_status": "partial", "amount_refunded": 100}
+    second = {"status": "captured", "refund_status": "partial", "amount_refunded": 300}
+    assert refund_progress(first, 1000, 100, 0) == (100, True)
+    assert refund_progress(second, 1000, 300, 100) == (300, True)
+    assert refund_progress(second, 1000, 200, 0) == (300, True)
+    assert refund_progress(first, 1000, 300, 300) == (300, True)
+    assert refund_progress({"status": "refunded"}, 1000, 0, 0) == (1000, False)
+    assert refund_progress({}, 1000, 0, 0) == (1000, False)
 
 
 def test_unknown_event_ignored():

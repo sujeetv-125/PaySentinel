@@ -1,28 +1,85 @@
+"""Deliver one pending outbox row to the merchant.
+
+A row is claimed with a short lease, sent with no database transaction open,
+then marked. If the worker dies mid-send, the lease expires and the row is sent
+again; the merchant deduplicates on the idempotency key.
+"""
+
 import hashlib
 import hmac
 import json
+import logging
 import random
 import time
 
 import httpx
 from psycopg_pool import AsyncConnectionPool
 
+from app.telemetry import DELIVERY_ATTEMPTS, DELIVERY_DURATION
 
-def compute_backoff(attempts: int, base: float, cap: float) -> float:
-    """Return jittered exponential backoff delay in seconds for failed attempts >= 1."""
-    if base == 0:
-        return 0.0
-    delay = min(cap, base * 2 ** (attempts - 1))
-    return delay * random.uniform(0.5, 1.0)
+log = logging.getLogger("paysentinel.delivery")
 
 
 def sign(secret: str, timestamp: str, body: bytes) -> str:
-    """Return hex HMAC-SHA256 signature over '{timestamp}.{body}'."""
-    return hmac.new(
-        secret.encode(),
-        (timestamp + ".").encode() + body,
-        hashlib.sha256,
-    ).hexdigest()
+    """Return HMAC-SHA256 hex digest over '{timestamp}.' + body."""
+    message = f"{timestamp}.".encode("utf-8") + body
+    return hmac.new(secret.encode("utf-8"), message, hashlib.sha256).hexdigest()
+
+
+def compute_backoff(attempts: int, base: float, cap: float) -> float:
+    """Jittered exponential backoff seconds (attempts >= 1)."""
+    raw = min(cap, base * (2 ** (attempts - 1)))
+    return raw * random.uniform(0.5, 1.0)
+
+
+async def _claim(pool: AsyncConnectionPool, lease_seconds: float) -> tuple | None:
+    async with pool.connection() as conn:
+        cursor = await conn.execute(
+            """
+            UPDATE outbox
+            SET locked_until = now() + make_interval(secs => %s), lease_token = gen_random_uuid()
+            WHERE id = (
+                SELECT o.id
+                FROM outbox o
+                WHERE o.status = 'pending'
+                  AND o.next_attempt_at <= now()
+                  AND (o.locked_until IS NULL OR o.locked_until <= now())
+                  AND NOT EXISTS (
+                      SELECT 1 FROM outbox p
+                      WHERE p.payment_id = o.payment_id
+                        AND p.status = 'pending'
+                        AND p.version < o.version
+                  )
+                ORDER BY o.created_at, o.id
+                LIMIT 1
+                FOR UPDATE OF o SKIP LOCKED
+            )
+            RETURNING id, idempotency_key, payload, attempts, lease_token
+            """,
+            (lease_seconds,),
+        )
+        return await cursor.fetchone()
+
+
+async def _send(
+    client: httpx.AsyncClient, url: str, secret: str, key: str, payload: dict
+) -> str | None:
+    """POST the signed payload. Returns None on success, else a short error."""
+    body = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    timestamp = str(int(time.time()))
+    headers = {
+        "Content-Type": "application/json",
+        "X-Idempotency-Key": key,
+        "X-PaySentinel-Timestamp": timestamp,
+        "X-PaySentinel-Signature": sign(secret, timestamp, body),
+    }
+    try:
+        response = await client.post(url, content=body, headers=headers)
+    except Exception as exc:
+        return f"{type(exc).__name__}: {exc}"[:500]
+    if 200 <= response.status_code < 300:
+        return None
+    return f"http {response.status_code}"
 
 
 async def deliver_one(
@@ -34,87 +91,65 @@ async def deliver_one(
     max_attempts: int,
     backoff_base: float,
     backoff_cap: float,
+    max_age: float | None = None,
+    lease_seconds: float = 30.0,
 ) -> bool:
-    """Deliver at most one ready outbox row inside a single transaction.
+    """Claim and deliver one outbox row.
 
-    At-least-once delivery combined with merchant deduplication by idempotency
-    key yields effectively-once effects; if the worker dies mid-call, the
-    transaction rolls back and the row stays pending.
+    Returns False if nothing is deliverable, True if a row was attempted. A row
+    goes dead after `max_attempts` failures, or once it has been failing for
+    `max_age` seconds.
     """
+    claimed = await _claim(pool, lease_seconds)
+    if claimed is None:
+        return False
+    outbox_id, key, payload, attempts, token = claimed
+    attempts += 1
+
+    started = time.monotonic()
+    error = await _send(client, url, secret, key, payload)
+    DELIVERY_DURATION.observe(time.monotonic() - started)
+    DELIVERY_ATTEMPTS.labels("ok" if error is None else "error").inc()
+
     async with pool.connection() as conn:
-        async with conn.transaction():
+        if error is None:
+            await conn.execute(
+                """
+                UPDATE outbox
+                SET status = 'delivered', attempts = %s, delivered_at = now(),
+                    last_error = NULL, locked_until = NULL, lease_token = NULL
+                WHERE id = %s AND lease_token = %s
+                """,
+                (attempts, outbox_id, token),
+            )
+        else:
             cursor = await conn.execute(
                 """
-                SELECT o.id, o.idempotency_key, o.payload, o.attempts
-                FROM outbox o
-                WHERE o.status = 'pending' AND o.next_attempt_at <= now()
-                  AND NOT EXISTS (
-                      SELECT 1 FROM outbox p
-                      WHERE p.payment_id = o.payment_id
-                        AND p.status = 'pending'
-                        AND p.created_at < o.created_at
-                  )
-                ORDER BY o.created_at, o.id
-                LIMIT 1
-                FOR UPDATE OF o SKIP LOCKED
-                """
+                UPDATE outbox
+                SET attempts = %s,
+                    last_error = %s,
+                    status = CASE
+                        WHEN %s >= %s OR now() - retry_since >= make_interval(secs => %s)
+                        THEN 'dead' ELSE 'pending' END,
+                    next_attempt_at = now() + make_interval(secs => %s),
+                    locked_until = NULL, lease_token = NULL
+                WHERE id = %s AND lease_token = %s
+                RETURNING status
+                """,
+                (
+                    attempts,
+                    error,
+                    attempts,
+                    max_attempts,
+                    max_age if max_age is not None else 10**9,
+                    compute_backoff(attempts, backoff_base, backoff_cap),
+                    outbox_id,
+                    token,
+                ),
             )
             row = await cursor.fetchone()
-            if row is None:
-                return False
-
-            outbox_id, idempotency_key, payload, attempts = row
-            body = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode()
-            ts = str(int(time.time()))
-            headers = {
-                "Content-Type": "application/json",
-                "X-PaySentinel-Timestamp": ts,
-                "X-PaySentinel-Signature": sign(secret, ts, body),
-                "X-Idempotency-Key": idempotency_key,
-            }
-
-            try:
-                resp = await client.post(url, content=body, headers=headers)
-                success = 200 <= resp.status_code < 300
-                error = None if success else f"http {resp.status_code}"
-            except Exception as e:
-                success = False
-                error = f"{type(e).__name__}: {e}"
-
-            if success:
-                await conn.execute(
-                    """
-                    UPDATE outbox
-                    SET status = 'delivered',
-                        attempts = attempts + 1,
-                        delivered_at = now(),
-                        last_error = NULL
-                    WHERE id = %s
-                    """,
-                    (outbox_id,),
-                )
+            if row and row[0] == "dead":
+                log.error("delivery %s is dead after %s attempts: %s", key, attempts, error)
             else:
-                new_attempts = attempts + 1
-                if new_attempts >= max_attempts:
-                    await conn.execute(
-                        """
-                        UPDATE outbox
-                        SET status = 'dead', attempts = %s, last_error = %s
-                        WHERE id = %s
-                        """,
-                        (new_attempts, error, outbox_id),
-                    )
-                else:
-                    delay = compute_backoff(new_attempts, backoff_base, backoff_cap)
-                    await conn.execute(
-                        """
-                        UPDATE outbox
-                        SET attempts = %s,
-                            last_error = %s,
-                            next_attempt_at = now() + make_interval(secs => %s)
-                        WHERE id = %s
-                        """,
-                        (new_attempts, error, delay, outbox_id),
-                    )
-
-            return True
+                log.warning("delivery %s failed (attempt %s): %s", key, attempts, error)
+    return True

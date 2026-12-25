@@ -1,68 +1,89 @@
 """Pure-Python payment state machine.
 
-The final state depends only on the SET of events received, not their order.
-A "failed" event contradicts any non-created state (authorized, captured, or
-refunded), transitioning the payment into "conflict". A "conflict" state is
-absorbing and must be resolved by asking the gateway (reconciler, later step).
+States are totally ordered:
+
+    created < failed < authorized < captured < partially_refunded < refunded
+
+An event only ever moves a payment forward, so the final state depends on which
+events arrived, not on their order. "failed" ranks below "authorized" because
+Razorpay can authorize a payment after reporting it as failed (late
+authorization).
 """
 
 from dataclasses import dataclass
 
-CREATED, AUTHORIZED, CAPTURED, REFUNDED, FAILED, CONFLICT = (
-    "created",
-    "authorized",
-    "captured",
-    "refunded",
-    "failed",
-    "conflict",
-)
+CREATED = "created"
+FAILED = "failed"
+AUTHORIZED = "authorized"
+CAPTURED = "captured"
+PARTIALLY_REFUNDED = "partially_refunded"
+REFUNDED = "refunded"
 
-RANK = {"created": 0, "authorized": 1, "captured": 2, "refunded": 3}
+STATES = (CREATED, FAILED, AUTHORIZED, CAPTURED, PARTIALLY_REFUNDED, REFUNDED)
+RANK: dict[str, int] = {state: rank for rank, state in enumerate(STATES)}
 
-EVENT_TO_STATE = {
-    "payment.authorized": "authorized",
-    "payment.captured": "captured",
-    "payment.failed": "failed",
-    "payment.refunded": "refunded",
-    "refund.processed": "refunded",
+REFUND_EVENTS = frozenset({"refund.processed", "payment.refunded"})
+
+EVENT_TO_STATE: dict[str, str] = {
+    "payment.authorized": AUTHORIZED,
+    "payment.captured": CAPTURED,
+    "payment.failed": FAILED,
+    "payment.refunded": REFUNDED,
+    "refund.processed": REFUNDED,
 }
-
-_KNOWN_STATES = frozenset({CREATED, AUTHORIZED, CAPTURED, REFUNDED, FAILED, CONFLICT})
 
 
 @dataclass(frozen=True)
 class TransitionResult:
     new_state: str
     changed: bool
-    outcome: str  # one of: "applied", "ignored_stale", "ignored_unknown", "conflict"
+    outcome: str  # "applied", "ignored_stale", "ignored_unknown"
 
 
-def apply_event(current_state: str, event_type: str) -> TransitionResult:
-    if current_state not in _KNOWN_STATES:
-        raise ValueError(f"Unknown payment state: {current_state!r}")
+def apply_event(current_state: str, event_type: str, *, partial: bool = False) -> TransitionResult:
+    """Apply one event. `partial` marks a refund that covers less than the payment."""
+    if current_state not in RANK:
+        raise ValueError(f"unknown current_state: {current_state!r}")
 
     target = EVENT_TO_STATE.get(event_type)
     if target is None:
-        return TransitionResult(current_state, False, "ignored_unknown")
+        return TransitionResult(current_state, changed=False, outcome="ignored_unknown")
+    if partial and target == REFUNDED:
+        target = PARTIALLY_REFUNDED
 
-    if current_state == CONFLICT:
-        return TransitionResult(CONFLICT, False, "ignored_stale")
-
-    if target == FAILED:
-        if current_state == CREATED:
-            return TransitionResult(FAILED, True, "applied")
-        if current_state == FAILED:
-            return TransitionResult(FAILED, False, "ignored_stale")
-        return TransitionResult(CONFLICT, True, "conflict")
-
-    if current_state == FAILED:
-        return TransitionResult(CONFLICT, True, "conflict")
     if RANK[target] > RANK[current_state]:
-        return TransitionResult(target, True, "applied")
-    return TransitionResult(current_state, False, "ignored_stale")
+        return TransitionResult(target, changed=True, outcome="applied")
+    return TransitionResult(current_state, changed=False, outcome="ignored_stale")
 
 
-def fold_events(event_types: list[str], start: str = "created") -> str:
+def refund_progress(
+    payment: dict, amount: int | None, known_total: int, already: int
+) -> tuple[int, bool]:
+    """Return (refunded total, is_partial) after a refund event.
+
+    `payment` is the payment entity in the event, `known_total` the sum of the
+    distinct refunds seen so far, `already` the total stored on the payment.
+    Taking the maximum keeps the result independent of arrival order. An event
+    that carries no refund information at all counts as a full refund.
+    """
+    reported = payment.get("amount_refunded")
+    reported = reported if type(reported) is int and reported > 0 else 0
+    total = max(already, known_total, reported)
+
+    refund_status = payment.get("refund_status")
+    full = (
+        payment.get("status") == "refunded"
+        or refund_status == "full"
+        or (amount is not None and total >= amount)
+        or (total == 0 and refund_status != "partial")
+    )
+    if full:
+        return (amount if amount is not None else total), False
+    return total, True
+
+
+def fold_events(event_types: list[str], start: str = CREATED) -> str:
+    """Apply events in order and return the final state."""
     state = start
     for event_type in event_types:
         state = apply_event(state, event_type).new_state

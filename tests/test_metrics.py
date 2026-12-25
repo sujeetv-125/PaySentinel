@@ -83,7 +83,8 @@ def test_metrics_endpoint_exposes_names() -> None:
         'paysentinel_payments{state="captured"}',
         'paysentinel_payments{state="refunded"}',
         'paysentinel_payments{state="failed"}',
-        'paysentinel_payments{state="conflict"}',
+        'paysentinel_payments{state="partially_refunded"}',
+        "paysentinel_events_dead",
         "paysentinel_metrics_db_up",
     ]
     for name in expected_substrings:

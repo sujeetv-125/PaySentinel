@@ -32,6 +32,9 @@ async def replay_dead():
             SET status = 'pending',
                 attempts = 0,
                 next_attempt_at = now(),
+                retry_since = now(),
+                locked_until = NULL,
+                lease_token = NULL,
                 last_error = NULL
             WHERE status = 'dead'
             """
@@ -110,6 +113,9 @@ async def replay_one(outbox_id: str):
                 SET status = 'pending',
                     attempts = 0,
                     next_attempt_at = now(),
+                    retry_since = now(),
+                    locked_until = NULL,
+                    lease_token = NULL,
                     last_error = NULL
                 WHERE id = %s
                 """,

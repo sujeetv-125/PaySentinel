@@ -2,13 +2,14 @@ from fastapi import APIRouter, Response
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Gauge, Histogram, generate_latest
 
 from app import db
+from app.state_machine import STATES
 
 router = APIRouter()
 
 WEBHOOK_RESULTS = ("accepted", "duplicate", "bad_signature", "error")
 OUTBOX_STATUSES = ("pending", "delivered", "dead")
 REPAIR_KINDS = ("missing", "stale")
-PAYMENT_STATES = ("created", "authorized", "captured", "refunded", "failed", "conflict")
+PAYMENT_STATES = STATES
 
 WEBHOOK_REQUESTS_TOTAL = Counter(
     "paysentinel_webhook_requests_total",
@@ -28,6 +29,10 @@ EVENTS_UNPROCESSED = Gauge(
     "paysentinel_events_unprocessed",
     "Number of events not yet processed.",
 )
+EVENTS_DEAD = Gauge(
+    "paysentinel_events_dead",
+    "Events that failed too often and were set aside.",
+)
 OLDEST_UNPROCESSED_EVENT_AGE_SECONDS = Gauge(
     "paysentinel_oldest_unprocessed_event_age_seconds",
     "Age in seconds of the oldest unprocessed event (0 if none).",
@@ -41,7 +46,7 @@ OLDEST_PENDING_OUTBOX_AGE_SECONDS = Gauge(
     "paysentinel_oldest_pending_outbox_age_seconds",
     "Age in seconds of the oldest pending outbox row (0 if none).",
 )
-# app/delivery.py increments attempts on success as well as failure (retryable and dead).
+# app/delivery.py increments attempts on success as well as failure.
 OUTBOX_ATTEMPTS_SUM = Gauge(
     "paysentinel_outbox_attempts_sum",
     "Sum of attempts over all outbox rows.",
@@ -78,10 +83,13 @@ async def refresh_db_metrics() -> None:
                 SELECT COUNT(*),
                        COALESCE(EXTRACT(EPOCH FROM (now() - MIN(received_at))), 0)
                 FROM events
-                WHERE processed_at IS NULL
+                WHERE processed_at IS NULL AND dead_at IS NULL
                 """
             )
             unprocessed_count, oldest_unprocessed_age = await cursor.fetchone()
+
+            cursor = await conn.execute("SELECT COUNT(*) FROM events WHERE dead_at IS NOT NULL")
+            (dead_events,) = await cursor.fetchone()
 
             cursor = await conn.execute(
                 "SELECT status, COUNT(*) FROM outbox GROUP BY status"
@@ -122,6 +130,7 @@ async def refresh_db_metrics() -> None:
         return
 
     EVENTS_UNPROCESSED.set(unprocessed_count)
+    EVENTS_DEAD.set(dead_events)
     OLDEST_UNPROCESSED_EVENT_AGE_SECONDS.set(float(oldest_unprocessed_age))
     for status, count in outbox_counts.items():
         OUTBOX_ROWS.labels(status=status).set(count)

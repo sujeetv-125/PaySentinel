@@ -22,6 +22,7 @@ def test_dashboard_summary_shape() -> None:
 
     assert set(data.keys()) == {
         "db_up",
+        "demo_mode",
         "payments_by_state",
         "events",
         "outbox",
@@ -35,7 +36,7 @@ def test_dashboard_summary_shape() -> None:
         "captured",
         "refunded",
         "failed",
-        "conflict",
+        "partially_refunded",
     }
     assert set(data["payments_by_state"].keys()) == expected_states
     for state in expected_states:
@@ -44,6 +45,7 @@ def test_dashboard_summary_shape() -> None:
     assert set(data["events"].keys()) == {
         "total",
         "unprocessed",
+        "dead",
         "oldest_unprocessed_age_seconds",
     }
     assert _is_int(data["events"]["total"])

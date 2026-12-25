@@ -64,20 +64,29 @@ async def receive_event(request: Request):
     if random.random() < _config["fail_rate"]:
         return JSONResponse(status_code=500, content={"error": "injected_failure"})
 
+    try:
+        payload = json.loads(raw)
+    except ValueError:
+        return JSONResponse(status_code=400, content={"error": "invalid_json"})
+
+    # The header is not signed. Deduplicate only on the key inside the signed body.
+    if not isinstance(payload, dict) or payload.get("idempotency_key") != idempotency_key:
+        return JSONResponse(status_code=400, content={"error": "idempotency_key_mismatch"})
+
     if idempotency_key in _seen_keys:
         _duplicates += 1
         if random.random() < _config["ack_loss_rate"]:
             return JSONResponse(status_code=500, content={"error": "ack_lost"})
         return {"status": "duplicate"}
 
-    try:
-        payload = json.loads(raw)
-    except ValueError:
-        return JSONResponse(status_code=400, content={"error": "invalid_json"})
-
     _seen_keys.add(idempotency_key)
     _events.append({"idempotency_key": idempotency_key, "payload": payload})
-    if isinstance(payload, dict) and payload.get("to_state") == "captured":
+    # Fulfil when the money is first reported captured. A partial refund that
+    # arrives before "captured" also means the payment was captured.
+    to_state, from_state = payload.get("to_state"), payload.get("from_state")
+    if to_state == "captured" or (
+        to_state == "partially_refunded" and from_state in ("created", "failed", "authorized")
+    ):
         _fulfilments[payload["gateway_payment_id"]] += 1
 
     if random.random() < _config["ack_loss_rate"]:
