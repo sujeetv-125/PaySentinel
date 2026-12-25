@@ -178,7 +178,7 @@ def test_duplicate_logical_event() -> None:
             _cleanup_payment(conn, payment_id)
 
 
-def test_failed_after_captured_is_conflict() -> None:
+def test_late_failure_does_not_undo_a_capture() -> None:
     payment_id = _new_payment_id()
     with psycopg.connect(get_settings().DATABASE_URL, autocommit=True) as conn:
         try:
@@ -194,7 +194,7 @@ def test_failed_after_captured_is_conflict() -> None:
                 """,
                 (payment_id,),
             ).fetchone()
-            assert row == ("conflict",)
+            assert row == ("captured",)
         finally:
             _cleanup_payment(conn, payment_id)
 

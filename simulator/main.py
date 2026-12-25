@@ -45,6 +45,9 @@ class RunRequest(BaseModel):
     payments: int = Field(ge=1, le=5000)
     refund_rate: float = Field(default=0.1, ge=0.0, le=1.0)
     failed_rate: float = Field(default=0.1, ge=0.0, le=1.0)
+    # Off by default, so older seeded runs generate the same payments.
+    partial_refund_rate: float = Field(default=0.0, ge=0.0, le=1.0)
+    late_auth_rate: float = Field(default=0.0, ge=0.0, le=1.0)
     seed: int | None = None
 
 
@@ -81,6 +84,7 @@ def _empty_stats() -> dict[str, int]:
 
 config = SimConfig()
 payments: dict[str, dict] = {}
+refunds: dict[str, dict] = {}
 stats: dict[str, int] = _empty_stats()
 in_flight: int = 0
 _tasks: set[asyncio.Task] = set()
@@ -131,8 +135,16 @@ def _format_payment(payment: dict) -> dict:
         "currency": payment["currency"],
         "status": payment["status"],
         "order_id": payment["order_id"],
+        "amount_refunded": payment["amount_refunded"],
+        "refund_status": _refund_status(payment["amount_refunded"], payment["amount"]),
         "created_at": payment["created_at"],
     }
+
+
+def _refund_status(refunded: int, amount: int) -> str | None:
+    if refunded == 0:
+        return None
+    return "full" if refunded >= amount else "partial"
 
 
 async def _post_once(
@@ -271,6 +283,7 @@ async def run_simulation(body: RunRequest):
         order_id = f"order_{rng.getrandbits(40):010x}"
         amount = rng.choice(AMOUNTS_PAISE)
 
+        refund_amounts: list[int] = []
         if rng.random() < body.failed_rate:
             events = ["payment.failed"]
             status = "failed"
@@ -278,8 +291,13 @@ async def run_simulation(body: RunRequest):
             events = ["payment.authorized", "payment.captured"]
             status = "captured"
             if rng.random() < body.refund_rate:
-                events.append("refund.processed")
+                refund_amounts = [amount]
                 status = "refunded"
+            elif body.partial_refund_rate and rng.random() < body.partial_refund_rate:
+                refund_amounts = [amount // 5] * rng.choice([1, 2])
+            if body.late_auth_rate and rng.random() < body.late_auth_rate:
+                events.insert(0, "payment.failed")
+            events += ["refund.processed"] * len(refund_amounts)
 
         payments[payment_id] = {
             "id": payment_id,
@@ -287,10 +305,25 @@ async def run_simulation(body: RunRequest):
             "amount": amount,
             "currency": "INR",
             "status": status,
+            "amount_refunded": sum(refund_amounts),
             "created_at": now,
             "events": list(events),
             "lost_events": [],
         }
+        payment_refunds = []
+        for number, refund_amount in enumerate(refund_amounts):
+            refund = {
+                "id": f"rfnd_{payment_id[4:]}_{number}",
+                "entity": "refund",
+                "amount": refund_amount,
+                "currency": "INR",
+                "payment_id": payment_id,
+                "status": "processed",
+                "created_at": now,
+            }
+            refunds[refund["id"]] = refund
+            payment_refunds.append(refund)
+        refunded_so_far = 0
 
         for event_type in events:
             dropped = rng.random() < cfg.drop_rate
@@ -299,11 +332,18 @@ async def run_simulation(body: RunRequest):
             dup_delay = rng.uniform(0, cfg.max_delay_ms) / 1000
             event_id = f"evt_{rng.getrandbits(64):016x}"
 
+            entity_status = EVENT_STATUS[event_type]
+            refund = None
+            if event_type == "refund.processed":
+                refund = payment_refunds.pop(0)
+                refunded_so_far += refund["amount"]
+                # Razorpay keeps a partially refunded payment "captured".
+                entity_status = "refunded" if refunded_so_far >= amount else "captured"
             payload = {
                 "entity": "event",
                 "account_id": "acc_sim",
                 "event": event_type,
-                "contains": ["payment"],
+                "contains": ["refund", "payment"] if refund else ["payment"],
                 "payload": {
                     "payment": {
                         "entity": {
@@ -311,13 +351,17 @@ async def run_simulation(body: RunRequest):
                             "entity": "payment",
                             "amount": amount,
                             "currency": "INR",
-                            "status": EVENT_STATUS[event_type],
+                            "status": entity_status,
                             "order_id": order_id,
+                            "amount_refunded": refunded_so_far,
+                            "refund_status": _refund_status(refunded_so_far, amount),
                         }
                     }
                 },
                 "created_at": now,
             }
+            if refund:
+                payload["payload"]["refund"] = {"entity": refund}
             raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
             signature = hmac.new(secret_bytes, raw, hashlib.sha256).hexdigest()
             headers = {
@@ -369,6 +413,12 @@ async def get_truth():
             "status": payment["status"],
             "order_id": payment["order_id"],
             "amount": payment["amount"],
+            "amount_refunded": payment["amount_refunded"],
+            "expected_state": (
+                "partially_refunded"
+                if payment["status"] == "captured" and payment["amount_refunded"]
+                else payment["status"]
+            ),
             "events": list(payment["events"]),
             "lost_events": list(payment["lost_events"]),
         }
@@ -387,6 +437,7 @@ async def reset_simulation():
 
     _tasks.clear()
     payments.clear()
+    refunds.clear()
     stats.clear()
     stats.update(_empty_stats())
     in_flight = 0
@@ -410,6 +461,26 @@ async def list_payments(
     filtered.sort(key=lambda p: (p["created_at"], p["id"]))
     page = filtered[skip : skip + count]
     items = [_format_payment(payment) for payment in page]
+    return {"entity": "collection", "count": len(items), "items": items}
+
+
+@app.get("/v1/refunds", dependencies=[Depends(_enforce_rate_limit)])
+async def list_refunds(
+    from_ts: int | None = Query(default=None, alias="from"),
+    to_ts: int | None = Query(default=None, alias="to"),
+    count: int = Query(default=10, ge=0, le=100),
+    skip: int = Query(default=0, ge=0),
+):
+    filtered = sorted(
+        (
+            refund
+            for refund in refunds.values()
+            if (from_ts is None or refund["created_at"] >= from_ts)
+            and (to_ts is None or refund["created_at"] <= to_ts)
+        ),
+        key=lambda r: (r["created_at"], r["id"]),
+    )
+    items = filtered[skip : skip + count]
     return {"entity": "collection", "count": len(items), "items": items}
 
 

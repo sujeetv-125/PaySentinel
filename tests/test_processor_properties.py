@@ -21,10 +21,6 @@ EVENT_TYPES = list(EVENT_TO_STATE) + ["payment.weird"]
 
 def expected_state(events: list[str]) -> str:
     mapped = {EVENT_TO_STATE[e] for e in events if e in EVENT_TO_STATE}
-    if "failed" in mapped and mapped - {"failed"}:
-        return "conflict"
-    if "failed" in mapped:
-        return "failed"
     if not mapped:
         return "created"
     return max(mapped, key=lambda s: RANK[s])

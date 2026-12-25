@@ -15,8 +15,14 @@ from psycopg.conninfo import conninfo_to_dict
 from load_report import parse_acked_ids, parse_locust_stats, render_report
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
+def admin_auth() -> tuple[str, str] | None:
+    """Login for the app's API, taken from the same variables the app uses."""
+    password = os.environ.get("ADMIN_PASSWORD")
+    return (os.environ.get("ADMIN_USERNAME", "admin"), password) if password else None
+
+
 ALLOWED_WIPE_HOSTS = frozenset({"localhost", "127.0.0.1", "db"})
-PIPELINE_TABLES = ("events", "payments", "payment_transitions", "outbox", "repairs")
+PIPELINE_TABLES = ("events", "payments", "payment_transitions", "outbox", "repairs", "refunds")
 VERIFY_EMPTY_TABLES = ("events", "payments", "outbox", "repairs")
 WEBHOOK_GATEWAY = "razorpay"
 
@@ -50,7 +56,7 @@ def get_db_host(db_url: str) -> str | None:
 def wipe_pipeline_tables(db_url: str) -> None:
     with psycopg.connect(db_url, autocommit=True, connect_timeout=5) as conn:
         conn.execute(
-            "TRUNCATE events, payments, payment_transitions, outbox, repairs "
+            "TRUNCATE events, payments, payment_transitions, outbox, repairs, refunds "
             "RESTART IDENTITY CASCADE"
         )
 
@@ -158,7 +164,7 @@ def main() -> int:
     ack_loss_rate = 0.2 if args.merchant_faults else 0.0
     target_rps = args.users * args.rate_per_user
 
-    with httpx.Client(timeout=10.0) as client:
+    with httpx.Client(timeout=10.0, auth=admin_auth()) as client:
         # a) Health checks and stop reconciler
         for name, url in (("app", app_url), ("merchant", merchant_url)):
             try:

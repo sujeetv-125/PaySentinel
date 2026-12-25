@@ -1,5 +1,6 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+import os
 import sys
 
 import httpx
@@ -16,7 +17,9 @@ def main() -> int:
     sim_url = args.sim.rstrip("/")
     app_url = args.app.rstrip("/")
 
-    with httpx.Client(timeout=10.0) as client:
+    password = os.environ.get("ADMIN_PASSWORD")
+    auth = (os.environ.get("ADMIN_USERNAME", "admin"), password) if password else None
+    with httpx.Client(timeout=10.0, auth=auth) as client:
         truth_resp = client.get(f"{sim_url}/sim/truth")
         truth_resp.raise_for_status()
         truth: dict[str, dict] = truth_resp.json()
@@ -25,11 +28,12 @@ def main() -> int:
             payment_id, info = item
             resp = client.get(f"{app_url}/payments/{payment_id}")
             has_lost = len(info.get("lost_events", [])) > 0
+            expected = info.get("expected_state", info["status"])
             if resp.status_code == 404:
-                return payment_id, info["status"], None, info["events"], has_lost
+                return payment_id, expected, None, info["events"], has_lost
             resp.raise_for_status()
             state = resp.json()["state"]
-            return payment_id, info["status"], state, info["events"], has_lost
+            return payment_id, expected, state, info["events"], has_lost
 
         with ThreadPoolExecutor(max_workers=20) as executor:
             results = list(executor.map(check_one, truth.items()))

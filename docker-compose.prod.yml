@@ -1,0 +1,76 @@
+# Production: only Caddy (HTTPS) is published. No simulator, no mock merchant.
+#   cp .env.production.example .env   # then fill it in
+#   docker compose -f docker-compose.prod.yml up -d --build
+name: paysentinel-prod
+
+x-app: &app
+  build: .
+  restart: unless-stopped
+  env_file: .env
+  depends_on:
+    db:
+      condition: service_healthy
+
+x-env: &env
+  APP_ENV: production
+  DATABASE_URL: postgresql://paysentinel:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/paysentinel
+  MERCHANT_WEBHOOK_URL: ${MERCHANT_WEBHOOK_URL:?set MERCHANT_WEBHOOK_URL in .env}
+  GATEWAY_API_BASE_URL: ${GATEWAY_API_BASE_URL:-https://api.razorpay.com}
+
+services:
+  db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: paysentinel
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: paysentinel
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U paysentinel -d paysentinel"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  app:
+    <<: *app
+    environment: *env
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=4)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  worker:
+    <<: *app
+    command: ["python", "-m", "app.worker"]
+    environment: *env
+
+  delivery:
+    <<: *app
+    command: ["python", "-m", "app.delivery_worker"]
+    environment: *env
+
+  reconciler:
+    <<: *app
+    command: ["python", "-m", "app.reconciler"]
+    environment: *env
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      DOMAIN: ${DOMAIN:?set DOMAIN in .env}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro,z
+      - caddy_data:/data
+    depends_on:
+      - app
+
+volumes:
+  pgdata:
+  caddy_data:

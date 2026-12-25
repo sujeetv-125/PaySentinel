@@ -1,6 +1,11 @@
 """Pure invariant evaluation and Markdown report rendering for chaos runs."""
 
 
+def expected_state(info: dict) -> str:
+    """The PaySentinel state a gateway payment should end in."""
+    return info.get("expected_state", info["status"])
+
+
 def evaluate_invariants(
     truth: dict[str, dict],
     ps_states: dict[str, str],
@@ -17,7 +22,7 @@ def evaluate_invariants(
     for payment_id, info in truth.items():
         if payment_id not in ps_states:
             missing_ids.append(payment_id)
-        elif ps_states[payment_id] != info["status"]:
+        elif ps_states[payment_id] != expected_state(info):
             mismatched_ids.append(payment_id)
         else:
             matched += 1
@@ -56,25 +61,22 @@ def evaluate_invariants(
     captured_violations = {
         pid
         for pid, info in truth.items()
-        if info["status"] == "captured" and fulfilments.get(pid, 0) != 1
+        if expected_state(info) in ("captured", "partially_refunded") and fulfilments.get(pid, 0) != 1
     }
     i5_violations = dup_violations | captured_violations
     i5_passed = not i5_violations
     i5_detail = f"{len(i5_violations)} violations"
 
-    latest_by_payment: dict[str, tuple[int, str]] = {}
-    for event in merchant_events:
-        payload = event["payload"]
-        payment_id = payload["gateway_payment_id"]
-        version = payload["version"]
-        to_state = payload["to_state"]
-        existing = latest_by_payment.get(payment_id)
-        if existing is None or version > existing[0]:
-            latest_by_payment[payment_id] = (version, to_state)
+    # What the merchant received last, in arrival order, is what it now believes.
+    # Using the highest version instead would hide out-of-order delivery.
+    latest_by_payment: dict[str, str] = {
+        event["payload"]["gateway_payment_id"]: event["payload"]["to_state"]
+        for event in merchant_events
+    }
 
     i6_violations = 0
-    for payment_id, (_version, to_state) in latest_by_payment.items():
-        if payment_id not in truth or to_state != truth[payment_id]["status"]:
+    for payment_id, to_state in latest_by_payment.items():
+        if payment_id not in truth or to_state != expected_state(truth[payment_id]):
             i6_violations += 1
     for payment_id in truth:
         if payment_id not in latest_by_payment:

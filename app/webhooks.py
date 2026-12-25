@@ -1,6 +1,7 @@
 import hashlib
 import hmac
 import json
+import logging
 import time
 
 from fastapi import APIRouter, Request
@@ -12,6 +13,7 @@ from app.config import get_settings
 from app.metrics import WEBHOOK_DURATION_SECONDS, WEBHOOK_REQUESTS_TOTAL
 
 router = APIRouter()
+log = logging.getLogger("paysentinel.webhooks")
 
 
 def _extract_payment_id(body: dict) -> str | None:
@@ -69,6 +71,7 @@ async def razorpay_webhook(request: Request):
                 )
                 row = await cursor.fetchone()
         except Exception:
+            log.exception("could not store webhook %r", event_id)
             return JSONResponse(status_code=503, content={"error": "storage_unavailable"})
 
         if row is not None:

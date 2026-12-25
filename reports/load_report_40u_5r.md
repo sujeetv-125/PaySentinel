@@ -1,6 +1,6 @@
 # PaySentinel Load Test Report
 
-**Sustained 200.5 req/s (target 200) for 60s: p95 39 ms, p99 53 ms, 0 failed, 0 lost, 0 duplicate effects.**
+**Sustained 200.5 req/s (target 200) for 60s: p95 48 ms, p99 66 ms, 0 failed, 0 lost, 0 duplicate effects.**
 
 ## Configuration
 
@@ -22,18 +22,18 @@
 
 | Request | Requests | Failures | RPS | p50 (ms) | p95 (ms) | p99 (ms) |
 | --- | --- | --- | --- | --- | --- | --- |
-| Aggregated | 11840 | 0 | 200.5 | 26 | 39 | 53 |
-| webhook_new | 8323 | 0 | 141.0 | 27 | 40 | 55 |
-| webhook_duplicate | 3517 | 0 | 59.6 | 24 | 38 | 51 |
+| Aggregated | 11840 | 0 | 200.5 | 27 | 48 | 66 |
+| webhook_new | 8251 | 0 | 139.7 | 28 | 50 | 66 |
+| webhook_duplicate | 3589 | 0 | 60.8 | 26 | 45 | 64 |
 
 ## Checks
 
 | ID | Check | Status | Detail |
 | --- | --- | --- | --- |
 | L1 | no failed requests | PASS | 0 failures |
-| L2 | every acked event persisted | PASS | acked=8401, found=8401, missing=0 |
+| L2 | every acked event persisted | PASS | acked=8342, found=8342, missing=0 |
 | L3 | fully processed | PASS | 0 unprocessed |
-| L4 | fully delivered | PASS | pending=0, delivered=8401, dead=0 |
+| L4 | fully delivered | PASS | pending=0, delivered=8342, dead=0 |
 | L5 | no duplicate effects | PASS | max_fulfilments=1, dup_violations=0, missing_keys=0, unexpected_keys=0 |
 
 ## Facts
@@ -42,20 +42,20 @@
 | --- | --- |
 | lost | 0 |
 | duplicate_effects | 0 |
-| acked_new_events | 8401 |
-| locust_webhook_new_requests | 8323 |
-| locust_csv_undercount | 78 |
-| events_in_db | 8401 |
+| acked_new_events | 8342 |
+| locust_webhook_new_requests | 8251 |
+| locust_csv_undercount | 91 |
+| events_in_db | 8342 |
 | unacked_events_in_db | 0 |
-| webhook_duplicate_requests | 3517 |
+| webhook_duplicate_requests | 3589 |
 | locust_exit_code | 0 |
-| elapsed_seconds | 61.02 |
-| drain_seconds | 2.04 |
+| elapsed_seconds | 61.18 |
+| drain_seconds | 2.05 |
 | dead_rows_replayed | 0 |
 | outbox_pending | 0 |
-| outbox_delivered | 8401 |
+| outbox_delivered | 8342 |
 | outbox_dead | 0 |
-| merchant_unique | 8401 |
+| merchant_unique | 8342 |
 | merchant_redundant_deliveries | 0 |
 | max_fulfilments_per_payment | 1 |
 | missing_at_merchant | 0 |

@@ -3,6 +3,7 @@
 import argparse
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
 import random
 import subprocess
@@ -110,8 +111,14 @@ def query_db(
     return states, unprocessed, outbox_counts, dead_ids, outbox_keys
 
 
+def admin_auth() -> tuple[str, str] | None:
+    """Login for the app's API, taken from the same variables the app uses."""
+    password = os.environ.get("ADMIN_PASSWORD")
+    return (os.environ.get("ADMIN_USERNAME", "admin"), password) if password else None
+
+
 ALLOWED_WIPE_HOSTS = frozenset({"localhost", "127.0.0.1", "db"})
-PIPELINE_TABLES = ("events", "payments", "payment_transitions", "outbox", "repairs")
+PIPELINE_TABLES = ("events", "payments", "payment_transitions", "outbox", "repairs", "refunds")
 VERIFY_EMPTY_TABLES = ("events", "payments", "outbox", "repairs")
 
 
@@ -130,7 +137,7 @@ def get_db_host(db_url: str) -> str | None:
 def wipe_pipeline_tables(db_url: str) -> None:
     with psycopg.connect(db_url, autocommit=True, connect_timeout=5) as conn:
         conn.execute(
-            "TRUNCATE events, payments, payment_transitions, outbox, repairs "
+            "TRUNCATE events, payments, payment_transitions, outbox, repairs, refunds "
             "RESTART IDENTITY CASCADE"
         )
 
@@ -160,6 +167,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--delivery-workers", type=int, default=2)
     parser.add_argument("--drop-rate", type=float, default=0.2)
     parser.add_argument("--duplicate-rate", type=float, default=0.3)
+    parser.add_argument("--partial-refund-rate", type=float, default=0.1)
+    parser.add_argument("--late-auth-rate", type=float, default=0.05)
     parser.add_argument("--max-delay-ms", type=int, default=3000)
     parser.add_argument("--sim-max-retries", type=int, default=1)
     parser.add_argument("--sim-retry-backoff-ms", type=int, default=100)
@@ -201,7 +210,7 @@ def main() -> int:
     app_url = args.app.rstrip("/")
     merchant_url = args.merchant.rstrip("/")
 
-    with httpx.Client(timeout=10.0) as client:
+    with httpx.Client(timeout=10.0, auth=admin_auth()) as client:
         # 1. Health checks (sim, app, merchant, db)
         for name, url in (
             ("sim", sim_url),
@@ -231,6 +240,12 @@ def main() -> int:
 
         # 2. Always stop reconciler first so it cannot act on leftovers
         run_compose("--profile", "reconcile", "stop", "reconciler")
+        # "docker compose up --build" skips profile services, so the reconciler image
+        # can be older than the rest of the code. Rebuild it before using it.
+        built = run_compose("--profile", "reconcile", "build", "reconciler")
+        if built.returncode != 0:
+            print(f"Preflight failed: could not build the reconciler: {built.stderr.strip()}", flush=True)
+            return 2
 
         # 3. Reset simulator to empty gateway truth
         client.post(f"{sim_url}/sim/reset").raise_for_status()
@@ -366,7 +381,12 @@ def main() -> int:
 
             client.post(
                 f"{sim_url}/sim/run",
-                json={"payments": args.payments, "seed": seed},
+                json={
+                    "payments": args.payments,
+                    "seed": seed,
+                    "partial_refund_rate": args.partial_refund_rate,
+                    "late_auth_rate": args.late_auth_rate,
+                },
             ).raise_for_status()
 
             if args.kill_interval > 0:
@@ -412,7 +432,7 @@ def main() -> int:
                 matched = sum(
                     1
                     for pid, info in truth.items()
-                    if ps_states.get(pid) == info["status"]
+                    if ps_states.get(pid) == info.get("expected_state", info["status"])
                 )
                 total = len(truth)
                 in_flight = sim_stats["in_flight"]
@@ -513,6 +533,8 @@ def main() -> int:
                 "delivery_replicas": delivery_replicas,
                 "drop_rate": args.drop_rate,
                 "duplicate_rate": args.duplicate_rate,
+                "partial_refund_rate": args.partial_refund_rate,
+                "late_auth_rate": args.late_auth_rate,
                 "max_delay_ms": args.max_delay_ms,
                 "sim_max_retries": args.sim_max_retries,
                 "sim_retry_backoff_ms": args.sim_retry_backoff_ms,

@@ -11,7 +11,8 @@ async def get_payment(gateway_payment_id: str, gateway: str = "razorpay"):
     async with db.pool.connection() as conn:
         cursor = await conn.execute(
             """
-            SELECT id, gateway, gateway_payment_id, order_id, amount_paise, currency, state, version
+            SELECT id, gateway, gateway_payment_id, order_id, amount_paise, currency, state, version,
+                   refunded_paise
             FROM payments
             WHERE gateway = %s AND gateway_payment_id = %s
             """,
@@ -39,6 +40,7 @@ async def get_payment(gateway_payment_id: str, gateway: str = "razorpay"):
         "order_id": payment[3],
         "amount_paise": payment[4],
         "currency": payment[5],
+        "amount_refunded_paise": payment[8],
         "state": payment[6],
         "version": payment[7],
         "transitions": [

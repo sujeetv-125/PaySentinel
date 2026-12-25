@@ -9,10 +9,6 @@ events_strategy = st.lists(st.sampled_from(EVENT_TYPES), max_size=8)
 
 def expected_state(events: list[str]) -> str:
     mapped = {EVENT_TO_STATE[e] for e in events if e in EVENT_TO_STATE}
-    if "failed" in mapped and mapped - {"failed"}:
-        return "conflict"
-    if "failed" in mapped:
-        return "failed"
     if not mapped:
         return "created"
     return max(mapped, key=lambda s: RANK[s])
@@ -36,9 +32,3 @@ def test_matches_oracle(events: list[str]) -> None:
 def test_replay_is_idempotent(events: list[str]) -> None:
     final = fold_events(events)
     assert fold_events(events, start=final) == final
-
-
-@given(events_strategy)
-@settings(max_examples=300)
-def test_conflict_is_absorbing(events: list[str]) -> None:
-    assert fold_events(events, start="conflict") == "conflict"

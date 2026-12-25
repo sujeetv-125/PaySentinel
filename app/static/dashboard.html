@@ -325,8 +325,17 @@
   <main>
     <header>
       <h1>PaySentinel</h1>
-      <span class="subtitle">Ops Dashboard &middot; Polls every 3s &middot; Local/internal use only</span>
+      <span class="subtitle">Ops dashboard, refreshes every 3 seconds</span>
     </header>
+
+    <section id="demo-section" aria-labelledby="demo-heading" hidden>
+      <div class="section-header">
+        <h2 id="demo-heading">Try to break it</h2>
+        <button id="demo-btn" type="button" class="primary">Inject failures</button>
+      </div>
+      <p class="action-msg">Sends 30 simulated payments with dropped, duplicated and late webhooks to a merchant that fails at random. Watch the counters recover.</p>
+      <p id="demo-message" class="action-msg" role="status" hidden></p>
+    </section>
 
     <div id="status-banner" class="banner" role="status" aria-live="polite">
       <span id="status-text">loading</span>
@@ -352,6 +361,10 @@
             <div>
               <div class="metric-label">Oldest unprocessed age</div>
               <div class="metric-value" id="events-oldest-age">-</div>
+            </div>
+            <div>
+              <div class="metric-label">Dead</div>
+              <div class="metric-value" id="events-dead">-</div>
             </div>
           </div>
         </div>
@@ -440,7 +453,7 @@
     (function () {
       "use strict";
 
-      var PAYMENT_STATES = ["created", "authorized", "captured", "refunded", "failed", "conflict"];
+      var PAYMENT_STATES = ["created", "failed", "authorized", "captured", "partially_refunded", "refunded"];
       var POLL_MS = 3000;
       var pollInFlight = false;
 
@@ -459,6 +472,10 @@
       var repairsMissingEl = document.getElementById("repairs-missing");
       var repairsStaleEl = document.getElementById("repairs-stale");
 
+      var eventsDeadEl = document.getElementById("events-dead");
+      var demoSectionEl = document.getElementById("demo-section");
+      var demoBtn = document.getElementById("demo-btn");
+      var demoMessageEl = document.getElementById("demo-message");
       var paymentsStatesEl = document.getElementById("payments-states");
       var replayAllBtn = document.getElementById("replay-all-btn");
       var dlqMessageEl = document.getElementById("dlq-message");
@@ -545,9 +562,12 @@
         var unprocessed = Number(data.events.unprocessed || 0);
         var pending = Number(data.outbox.pending || 0);
         var dead = Number(data.outbox.dead || 0);
+        var deadEvents = Number(data.events.dead || 0);
+        demoSectionEl.hidden = data.demo_mode !== true;
+        replayAllBtn.hidden = data.demo_mode === true;
 
         var status;
-        if (dead > 0) {
+        if (dead > 0 || deadEvents > 0) {
           status = "attention";
         } else if (unprocessed > 0 || pending > 0) {
           status = "draining";
@@ -557,6 +577,8 @@
         setStatusBanner(status, "Updated " + timestamp);
 
         eventsTotalEl.textContent = String(data.events.total);
+        eventsDeadEl.textContent = String(deadEvents);
+        eventsDeadEl.className = deadEvents > 0 ? "metric-value dead-nonzero" : "metric-value";
         eventsUnprocessedEl.textContent = String(unprocessed);
         eventsOldestAgeEl.textContent = formatAge(data.events.oldest_unprocessed_age_seconds);
 
@@ -808,6 +830,24 @@
       }
 
       renderStates(null);
+      demoBtn.addEventListener("click", async function () {
+        demoBtn.disabled = true;
+        try {
+          var response = await fetch("/demo/run", { method: "POST" });
+          var body = await response.json();
+          if (response.ok) {
+            setMessage(demoMessageEl, "Sent " + body.payments + " payments. Repairs arrive within about 30 seconds.", false);
+          } else if (response.status === 429) {
+            setMessage(demoMessageEl, "Another run just started. Try again in " + body.retry_after_seconds + " seconds.", false);
+          } else {
+            setMessage(demoMessageEl, "The demo services are not responding.", true);
+          }
+        } catch (error) {
+          setMessage(demoMessageEl, "Could not reach the server.", true);
+        }
+        demoBtn.disabled = false;
+        poll();
+      });
       replayAllBtn.addEventListener("click", replayAllDead);
       lookupForm.addEventListener("submit", lookupPayment);
       poll();

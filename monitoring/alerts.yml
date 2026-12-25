@@ -1,0 +1,26 @@
+groups:
+  - name: paysentinel
+    rules:
+      - alert: DeadDeliveries
+        expr: paysentinel_outbox_rows{status="dead"} > 0
+        for: 1m
+        annotations: {summary: "Merchant notifications gave up; check /outbox?status=dead"}
+      - alert: DeadEvents
+        expr: paysentinel_events_dead > 0
+        for: 1m
+        annotations: {summary: "Webhook events cannot be processed; check /events/dead"}
+      - alert: ProcessingBacklog
+        expr: paysentinel_oldest_unprocessed_event_age_seconds > 60
+        for: 2m
+        annotations: {summary: "Workers are behind or stopped"}
+      - alert: DeliveryBacklog
+        expr: paysentinel_oldest_pending_outbox_age_seconds > 900
+        for: 5m
+        annotations: {summary: "Merchant deliveries delayed for 15+ minutes"}
+      - alert: DatabaseUnreachable
+        expr: paysentinel_metrics_db_up == 0
+        for: 1m
+      - alert: BadSignatures
+        expr: rate(paysentinel_webhook_requests_total{result="bad_signature"}[5m]) > 0.1
+        for: 5m
+        annotations: {summary: "Wrong webhook secret, or someone is probing the endpoint"}

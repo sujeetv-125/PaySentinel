@@ -304,3 +304,29 @@ def test_reset_clears_state(
     stats = client.get("/sim/stats").json()
     assert all(value == 0 for value in stats.values())
     assert client.get("/sim/config").json() == config_before
+
+
+def test_partial_refunds_and_late_authorization(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200)
+
+    install_handler(monkeypatch, handler)
+    run = {"payments": 20, "seed": 5, "failed_rate": 0, "refund_rate": 0,
+           "partial_refund_rate": 1.0, "late_auth_rate": 1.0}
+    assert client.post("/sim/run", json=run).status_code == 200
+    wait_idle(client)
+
+    truth = client.get("/sim/truth").json()
+    for info in truth.values():
+        assert info["status"] == "captured"
+        assert info["expected_state"] == "partially_refunded"
+        assert info["events"][0] == "payment.failed"
+    refunds = client.get("/v1/refunds", params={"count": 100}).json()["items"]
+    assert sum(r["amount"] for r in refunds) == sum(i["amount_refunded"] for i in truth.values())
+    bodies = [json.loads(req.content) for req in requests]
+    assert any("refund" in body["payload"] for body in bodies)
