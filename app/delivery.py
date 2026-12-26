@@ -5,6 +5,7 @@ then marked. If the worker dies mid-send, the lease expires and the row is sent
 again; the merchant deduplicates on the idempotency key.
 """
 
+import asyncio
 import hashlib
 import hmac
 import json
@@ -50,7 +51,7 @@ async def _claim(pool: AsyncConnectionPool, lease_seconds: float) -> tuple | Non
                         AND p.status = 'pending'
                         AND p.version < o.version
                   )
-                ORDER BY o.created_at, o.id
+                ORDER BY o.next_attempt_at
                 LIMIT 1
                 FOR UPDATE OF o SKIP LOCKED
             )
@@ -62,7 +63,7 @@ async def _claim(pool: AsyncConnectionPool, lease_seconds: float) -> tuple | Non
 
 
 async def _send(
-    client: httpx.AsyncClient, url: str, secret: str, key: str, payload: dict
+    client: httpx.AsyncClient, url: str, secret: str, key: str, payload: dict, deadline: float
 ) -> str | None:
     """POST the signed payload. Returns None on success, else a short error."""
     body = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
@@ -74,7 +75,9 @@ async def _send(
         "X-PaySentinel-Signature": sign(secret, timestamp, body),
     }
     try:
-        response = await client.post(url, content=body, headers=headers)
+        # httpx timeouts apply to each read, so a trickling response needs a total limit.
+        async with asyncio.timeout(deadline):
+            response = await client.post(url, content=body, headers=headers)
     except Exception as exc:
         return f"{type(exc).__name__}: {exc}"[:500]
     if 200 <= response.status_code < 300:
@@ -98,7 +101,8 @@ async def deliver_one(
 
     Returns False if nothing is deliverable, True if a row was attempted. A row
     goes dead after `max_attempts` failures, or once it has been failing for
-    `max_age` seconds.
+    `max_age` seconds, counted from its first attempt. A failure that will be
+    retried also defers the payment's later updates to the same time.
     """
     claimed = await _claim(pool, lease_seconds)
     if claimed is None:
@@ -107,7 +111,8 @@ async def deliver_one(
     attempts += 1
 
     started = time.monotonic()
-    error = await _send(client, url, secret, key, payload)
+    # Give up before the lease does, or another worker would send this row too.
+    error = await _send(client, url, secret, key, payload, deadline=lease_seconds * 0.8)
     DELIVERY_DURATION.observe(time.monotonic() - started)
     DELIVERY_ATTEMPTS.labels("ok" if error is None else "error").inc()
 
@@ -128,13 +133,16 @@ async def deliver_one(
                 UPDATE outbox
                 SET attempts = %s,
                     last_error = %s,
+                    -- SET reads the old row, so attempts = 0 is the first attempt.
+                    retry_since = CASE WHEN attempts = 0 THEN now() ELSE retry_since END,
                     status = CASE
-                        WHEN %s >= %s OR now() - retry_since >= make_interval(secs => %s)
+                        WHEN %s >= %s
+                            OR (attempts > 0 AND now() - retry_since >= make_interval(secs => %s))
                         THEN 'dead' ELSE 'pending' END,
                     next_attempt_at = now() + make_interval(secs => %s),
                     locked_until = NULL, lease_token = NULL
                 WHERE id = %s AND lease_token = %s
-                RETURNING status
+                RETURNING status, payment_id, version, next_attempt_at
                 """,
                 (
                     attempts,
@@ -148,6 +156,17 @@ async def deliver_one(
                 ),
             )
             row = await cursor.fetchone()
+            if row and row[0] == "pending":
+                # Later versions cannot be sent before this one. Make them wait too,
+                # so they do not sit at the front of the claim order meanwhile.
+                _, payment_id, version, retry_at = row
+                await conn.execute(
+                    """
+                    UPDATE outbox SET next_attempt_at = %s
+                    WHERE payment_id = %s AND version > %s AND status = 'pending'
+                    """,
+                    (retry_at, payment_id, version),
+                )
             if row and row[0] == "dead":
                 log.error("delivery %s is dead after %s attempts: %s", key, attempts, error)
             else:

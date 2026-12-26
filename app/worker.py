@@ -4,6 +4,7 @@ import signal
 
 from app import db
 from app.config import get_settings
+from app.migrate import run_migrations
 from app.processor import process_one
 from app.telemetry import setup_logging, start_metrics_server
 
@@ -27,8 +28,9 @@ async def main() -> None:
         loop.add_signal_handler(sig, stop.set)
 
     await db.open_pool()
-    log.info("worker started")
     try:
+        await run_migrations(db.pool)
+        log.info("worker started")
         while not stop.is_set():
             try:
                 processed = await process_one(db.pool)

@@ -1,6 +1,6 @@
 from functools import lru_cache
 
-from pydantic import model_validator
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Values that are published in this repository and must never reach production.
@@ -10,7 +10,7 @@ PUBLIC_DEFAULTS = frozenset({"dev_webhook_secret", "dev_merchant_secret", "chang
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
-    APP_ENV: str = "development"
+    APP_ENV: str = "production"  # local use must set "development"
     ADMIN_USERNAME: str = "admin"
     ADMIN_PASSWORD: str = ""  # empty = no login (development only)
     DATABASE_URL: str = "postgresql://paysentinel:paysentinel@localhost:5433/paysentinel"
@@ -32,7 +32,7 @@ class Settings(BaseSettings):
     RECONCILE_MIN_AGE_SECONDS: int = 30
     RECONCILE_LOOKBACK_SECONDS: int = 86400
     RECONCILE_MAX_RPS: float = 5.0
-    RECONCILE_PAGE_SIZE: int = 100
+    RECONCILE_PAGE_SIZE: int = Field(default=100, ge=1, le=100)  # Razorpay's maximum
     # Unfinished payments this recent are re-checked one by one (late authorization).
     RECONCILE_RECHECK_SECONDS: int = 432000
     RECONCILE_RECHECK_LIMIT: int = 50
@@ -47,7 +47,7 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _check_production(self) -> "Settings":
-        if self.APP_ENV != "production":
+        if self.APP_ENV == "development":  # anything else, typos included, is checked
             return self
         weak = [
             name

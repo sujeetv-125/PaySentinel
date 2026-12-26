@@ -39,7 +39,8 @@ flowchart LR
    machine, write transition and outbox rows in the same transaction. A failing event is retried with
    backoff and set aside after 8 attempts, so it cannot block the queue.
 3. **Deliver**: lease an outbox row, POST it with no transaction open, then mark it. Versions of one
-   payment are sent in order. Retries back off up to 1 hour and give up after about 24 hours.
+   payment are sent in order. Retries back off up to 1 hour and give up about 24 hours after the
+   first attempt. While one version waits to be retried, later versions wait with it.
 4. **Reconcile**: compare recent payments, recent refunds and unfinished payments with the gateway
    API. Repairs are synthetic events, so they follow steps 2 and 3 like any webhook.
 
@@ -97,6 +98,9 @@ DEMO_MODE=true docker compose --profile reconcile up --build -d
 
 Local ports are bound to 127.0.0.1: app 8000, Postgres 5433, merchant mock 9000, simulator 9100.
 
+`APP_ENV` defaults to `production`. `docker-compose.yml` sets it to `development`; to run a process
+outside Docker, copy `.env.example` to `.env` or export `APP_ENV=development`.
+
 ## Tests
 
 ```bash
@@ -119,8 +123,9 @@ cp .env.production.example .env      # fill in every value
 docker compose -f docker-compose.prod.yml up -d --build
 ```
 
-Only Caddy is published, with automatic HTTPS. Production refuses to start with the development
-secrets. Everything except `/webhooks/razorpay` and `/health` needs the admin login. In the Razorpay
+Only Caddy is published, with automatic HTTPS. Unless `APP_ENV=development`, the app refuses to
+start with the development secrets or without an admin password. Everything except
+`/webhooks/razorpay` and `/health` needs the admin login. In the Razorpay
 dashboard, set the webhook URL to `https://<DOMAIN>/webhooks/razorpay` with the same secret, and
 enable the `payment.authorized`, `payment.captured`, `payment.failed` and `refund.processed` events.
 
@@ -162,4 +167,5 @@ to regenerate them before quoting numbers.
 
 ## Migrations
 
-Plain `.sql` files in `app/migrations/`, applied once each, in filename order, on app startup.
+Plain `.sql` files in `app/migrations/`, applied once each, in filename order. Every process applies
+pending ones as it starts; an advisory lock makes them take turns.

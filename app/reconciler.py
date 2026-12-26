@@ -19,6 +19,7 @@ from psycopg_pool import AsyncConnectionPool
 
 from app import db
 from app.config import get_settings
+from app.migrate import run_migrations
 from app.state_machine import apply_event
 from app.telemetry import setup_logging
 
@@ -215,6 +216,26 @@ async def _repair(
     stats[f"repaired_{kind}"] += 1
 
 
+async def _check_payment(
+    pool: AsyncConnectionPool, api: Gateway, gateway: str, payment_id: str
+) -> dict | None:
+    """Fetch one payment. None if the gateway does not have it or the call failed.
+
+    The check is recorded before the call, so a payment that keeps failing moves
+    to the back of the re-check queue instead of staying at the front.
+    """
+    async with pool.connection() as conn:
+        await conn.execute(
+            "UPDATE payments SET last_checked_at = now() WHERE gateway = %s AND gateway_payment_id = %s",
+            (gateway, payment_id),
+        )
+    try:
+        return await api.payment(payment_id)
+    except (httpx.HTTPError, ValueError) as exc:  # ValueError: the body is not JSON
+        log.warning("could not fetch payment %s: %s: %s", payment_id, type(exc).__name__, exc)
+        return None
+
+
 async def reconcile_once(
     pool: AsyncConnectionPool,
     client: httpx.AsyncClient,
@@ -233,6 +254,16 @@ async def reconcile_once(
     now = int(time.time())
     api = Gateway(client, base_url, max_rps)
     window = {"from_ts": now - lookback_seconds, "to_ts": now - min_age_seconds}
+    # Refunds are listed first, so the payments listed afterwards already include them.
+    recent: list[dict] = []
+    if refunds:
+        try:
+            recent = [
+                r for r in await api.list("refunds", page_size=page_size, **window)
+                if r.get("status") == "processed"
+            ]
+        except (httpx.HTTPError, ValueError) as exc:  # payments can still be repaired
+            log.warning("could not list refunds: %s: %s", type(exc).__name__, exc)
     items = await api.list("payments", page_size=page_size, **window)
     listed = {item["id"]: item for item in items}
     stats = dict.fromkeys(
@@ -253,11 +284,7 @@ async def reconcile_once(
             else:
                 await _repair(pool, gateway, item, local.get(item["id"]), stats)
 
-    if refunds:
-        recent = [
-            r for r in await api.list("refunds", page_size=page_size, **window)
-            if r.get("status") == "processed"
-        ]
+    if recent:
         async with pool.connection() as conn:
             cursor = await conn.execute(
                 "SELECT gateway_refund_id FROM refunds WHERE gateway = %s AND gateway_refund_id = ANY(%s)",
@@ -266,7 +293,7 @@ async def reconcile_once(
             known = {row[0] for row in await cursor.fetchall()}
         for refund in (r for r in recent if r["id"] not in known):
             payment_id = refund["payment_id"]
-            item = listed.get(payment_id) or await api.payment(payment_id)
+            item = listed.get(payment_id) or await _check_payment(pool, api, gateway, payment_id)
             if item is None:
                 continue
             local, queued = await _local_view(pool, gateway, [payment_id])
@@ -290,12 +317,7 @@ async def reconcile_once(
             )
             unfinished = [row[0] for row in await cursor.fetchall()]
         for payment_id in unfinished:
-            item = await api.payment(payment_id)
-            async with pool.connection() as conn:
-                await conn.execute(
-                    "UPDATE payments SET last_checked_at = now() WHERE gateway = %s AND gateway_payment_id = %s",
-                    (gateway, payment_id),
-                )
+            item = await _check_payment(pool, api, gateway, payment_id)
             if item is None:
                 continue
             stats["rechecked"] += 1
@@ -332,8 +354,9 @@ async def main() -> None:
         loop.add_signal_handler(sig, stop.set)
 
     await db.open_pool()
-    log.info("reconciler started")
     try:
+        await run_migrations(db.pool)
+        log.info("reconciler started")
         async with httpx.AsyncClient(timeout=10.0, auth=auth) as client:
             while not stop.is_set():
                 try:

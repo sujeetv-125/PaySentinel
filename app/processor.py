@@ -141,10 +141,13 @@ async def _apply(
         body["refund_amount_paise"] = refund.get("amount")
     await conn.execute(
         """
-        INSERT INTO outbox (payment_id, transition_id, idempotency_key, version, payload)
-        VALUES (%s, %s, %s, %s, %s)
+        INSERT INTO outbox (payment_id, transition_id, idempotency_key, version, payload, next_attempt_at)
+        VALUES (%s, %s, %s, %s, %s, GREATEST(now(), (
+            -- If an earlier version is waiting to be retried, wait with it.
+            SELECT max(next_attempt_at) FROM outbox WHERE payment_id = %s AND status = 'pending'
+        )))
         """,
-        (payment_id, transition_id, idempotency_key, version, Jsonb(body)),
+        (payment_id, transition_id, idempotency_key, version, Jsonb(body), payment_id),
     )
 
 
