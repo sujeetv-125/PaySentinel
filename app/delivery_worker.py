@@ -7,6 +7,7 @@ import httpx
 from app import db
 from app.config import Settings, get_settings
 from app.delivery import deliver_one
+from app.migrate import run_migrations
 from app.telemetry import setup_logging, start_metrics_server
 
 log = logging.getLogger("paysentinel.delivery")
@@ -53,6 +54,7 @@ async def main() -> None:
 
     await db.open_pool()
     try:
+        await run_migrations(db.pool)
         async with httpx.AsyncClient(timeout=settings.DELIVERY_TIMEOUT) as client:
             log.info("delivery worker started, concurrency %s", settings.DELIVERY_CONCURRENCY)
             await asyncio.gather(

@@ -319,6 +319,7 @@
       white-space: pre-wrap;
       word-break: break-word;
     }
+    body.demo .row-replay { display: none; }
   </style>
 </head>
 <body>
@@ -564,6 +565,7 @@
         var dead = Number(data.outbox.dead || 0);
         var deadEvents = Number(data.events.dead || 0);
         demoSectionEl.hidden = data.demo_mode !== true;
+        document.body.classList.toggle("demo", data.demo_mode === true);
         replayAllBtn.hidden = data.demo_mode === true;
 
         var status;
@@ -642,6 +644,7 @@
           var actionTd = document.createElement("td");
           var btn = document.createElement("button");
           btn.type = "button";
+          btn.className = "row-replay";
           btn.textContent = "Replay";
           btn.addEventListener("click", (function (outboxId, button) {
             return function () {

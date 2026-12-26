@@ -1,6 +1,6 @@
 {
   "config": {
-    "payments": 1000,
+    "payments": 200,
     "seed": 7,
     "db_wiped": true,
     "worker_replicas": 3,
@@ -19,40 +19,40 @@
     "kill_duration": 30,
     "app_outage_seconds": 8,
     "skip_reconciler": false,
-    "timeout": 240
+    "timeout": 300.0
   },
   "facts": {
-    "payments": 1000,
+    "payments": 200,
     "db_wiped": true,
     "worker_replicas": 3,
     "delivery_replicas": 2,
     "sim_max_retries": 1,
     "sim_retry_backoff_ms": 100,
-    "events_generated": 2159,
-    "events_dropped": 460,
-    "events_duplicated": 513,
-    "events_gave_up": 24,
-    "delivery_failed_attempts": 439,
+    "events_generated": 434,
+    "events_dropped": 109,
+    "events_duplicated": 91,
+    "events_gave_up": 30,
+    "delivery_failed_attempts": 204,
     "kills": 5,
     "app_outage_seconds": 8,
-    "repairs_made": 217,
-    "repairs_missing": 59,
-    "repairs_stale": 158,
-    "rate_limit_backoffs": 18,
+    "repairs_made": 62,
+    "repairs_missing": 23,
+    "repairs_stale": 39,
+    "rate_limit_backoffs": 4,
     "dead_rows_replayed": 0,
-    "merchant_unique": 1493,
-    "merchant_redundant_deliveries": 398,
+    "merchant_unique": 294,
+    "merchant_redundant_deliveries": 89,
     "converged": true,
-    "elapsed_seconds": 61.37,
+    "elapsed_seconds": 36.59,
     "seed": 7,
-    "refunded_without_captured": 53
+    "refunded_without_captured": 13
   },
   "results": [
     {
       "id": "I1",
       "name": "state matches gateway truth",
       "passed": true,
-      "detail": "1000/1000 matched, 0 missing, 0 mismatched"
+      "detail": "200/200 matched, 0 missing, 0 mismatched"
     },
     {
       "id": "I2",
@@ -64,7 +64,7 @@
       "id": "I3",
       "name": "all deliveries completed",
       "passed": true,
-      "detail": "pending=0, delivered=1493, dead=0"
+      "detail": "pending=0, delivered=294, dead=0"
     },
     {
       "id": "I4",

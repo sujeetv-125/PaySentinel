@@ -1,6 +1,9 @@
 """One test per failure that used to get through."""
 
 import asyncio
+import hashlib
+import hmac
+import time
 from uuid import uuid4
 
 import httpx
@@ -15,6 +18,7 @@ import app.processor
 from app.config import Settings, get_settings
 from app.delivery import _claim, deliver_one
 from app.main import app as api
+from app.reconciler import reconcile_once
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -105,7 +109,10 @@ def test_delivery_follows_version_not_timestamp(db) -> None:
     add_event(db, "p2", "payment.captured")
     run(drain)
     # What two racing workers could produce: version 2 stamped earlier than version 1.
-    db.execute("UPDATE outbox SET created_at = now() - interval '1 hour' WHERE version = 2")
+    db.execute(
+        "UPDATE outbox SET created_at = now() - interval '1 hour', "
+        "next_attempt_at = now() - interval '1 hour' WHERE version = 2"
+    )
     sent: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -152,6 +159,177 @@ def test_delivery_goes_dead_by_age(db) -> None:
     assert db.execute("SELECT status FROM outbox").fetchone() == ("dead",)
 
 
+async def fail_delivery(pool, *, backoff: float = 0, max_age: float = 86400) -> None:
+    transport = httpx.MockTransport(lambda request: httpx.Response(503))
+    async with httpx.AsyncClient(transport=transport) as client:
+        assert await deliver_one(pool, client, url="http://m.test", secret="s", max_attempts=50,
+                                 backoff_base=backoff, backoff_cap=600, max_age=max_age)
+
+
+def test_waiting_in_the_queue_does_not_count_toward_max_age(db) -> None:
+    add_event(db, "p5", "payment.captured")
+    run(drain)
+    db.execute("UPDATE outbox SET retry_since = now() - interval '25 hours'")  # never attempted
+    run(fail_delivery)
+    assert db.execute(
+        "SELECT status, retry_since > now() - interval '1 minute' FROM outbox"
+    ).fetchone() == ("pending", True)
+
+
+def test_failure_defers_later_versions_of_that_payment_only(db) -> None:
+    for pid in ("first", "other"):
+        add_event(db, pid, "payment.authorized")
+        add_event(db, pid, "payment.captured")
+    run(drain)
+    run(lambda pool: fail_delivery(pool, backoff=60))
+    due = {
+        (pid, version): (at, waiting)
+        for pid, version, at, waiting in db.execute(
+            """SELECT p.gateway_payment_id, o.version, o.next_attempt_at, o.next_attempt_at > now()
+               FROM outbox o JOIN payments p ON p.id = o.payment_id"""
+        ).fetchall()
+    }
+    assert due["first", 1][1] and due["first", 2] == due["first", 1]
+    assert not due["other", 1][1] and not due["other", 2][1]
+
+
+def gateway_with_one_broken_payment(
+    broken: str, refunds: list[dict], failure: str = "timeout"
+) -> httpx.AsyncClient:
+    """Lists no payments, so each one has to be fetched by id. `broken` always fails."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path in ("/v1/payments", "/v1/refunds"):
+            return httpx.Response(200, json={"items": refunds if path == "/v1/refunds" else []})
+        pid = path.rsplit("/", 1)[-1]
+        if pid == broken:
+            if failure == "not json":
+                return httpx.Response(200, text="<html>maintenance</html>")
+            raise httpx.ReadTimeout("slow", request=request)
+        refunded = 5000 if refunds else 0
+        status = "refunded" if refunds else "captured"
+        return httpx.Response(
+            200, json={"id": pid, "amount": 5000, "status": status, "amount_refunded": refunded}
+        )
+
+    return httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+
+@pytest.mark.parametrize("failure", ["timeout", "not json"])
+@pytest.mark.parametrize("loop", ["recheck", "refunds"])
+def test_one_failing_payment_does_not_stop_the_reconciler(db, loop, failure) -> None:
+    add_event(db, "broken", "payment.authorized")
+    add_event(db, "fine", "payment.authorized")
+    run(drain)
+    refunds = [
+        {"id": f"rfnd_{pid}", "payment_id": pid, "amount": 5000, "status": "processed"}
+        for pid in ("broken", "fine")
+    ] if loop == "refunds" else []
+
+    async def reconcile(pool):
+        async with gateway_with_one_broken_payment("broken", refunds, failure) as client:
+            return await reconcile_once(
+                pool, client, base_url="http://gw.test", gateway="test", min_age_seconds=0,
+                lookback_seconds=3600, max_rps=0,
+                recheck_seconds=3600 if loop == "recheck" else 0,
+            )
+
+    assert run(reconcile)["repaired_stale"] == 1
+    assert db.execute(
+        "SELECT last_checked_at IS NOT NULL FROM payments WHERE gateway_payment_id = 'broken'"
+    ).fetchone() == (True,)
+
+
+def reconcile_against(handler):
+    async def reconcile(pool):
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await reconcile_once(pool, client, base_url="http://gw.test", gateway="test",
+                                        min_age_seconds=0, lookback_seconds=3600, max_rps=0)
+
+    return run(reconcile)
+
+
+def test_refund_that_lands_during_a_pass_is_not_marked_as_already_counted(db) -> None:
+    add_event(db, "late", "payment.captured")
+    run(drain)
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        happened = calls > 1  # the refund is processed just after the first list call
+        if request.url.path == "/v1/refunds":
+            items = [{"id": "rfnd_late", "payment_id": "late", "amount": 100,
+                      "status": "processed"}] if happened else []
+        else:
+            items = [{"id": "late", "amount": 5000, "status": "captured",
+                      "amount_refunded": 100 if happened else 0}]
+        return httpx.Response(200, json={"items": items})
+
+    assert reconcile_against(handler)["repaired_stale"] == 1
+    run(drain)
+    assert payment(db, "late")[:2] == ("partially_refunded", 100)
+
+
+def test_failing_refund_list_does_not_stop_payment_repairs(db) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/refunds":
+            return httpx.Response(500)
+        return httpx.Response(200, json={"items": [{"id": "p6", "amount": 5000, "status": "captured"}]})
+
+    assert reconcile_against(handler)["repaired_missing"] == 1
+
+
+def test_update_created_while_an_earlier_one_waits_is_deferred_too(db) -> None:
+    add_event(db, "p7", "payment.authorized")
+    run(drain)
+    run(lambda pool: fail_delivery(pool, backoff=60))
+    add_event(db, "p7", "payment.captured")  # arrives after the failure
+    run(drain)
+    first, second = db.execute("SELECT next_attempt_at FROM outbox ORDER BY version").fetchall()
+    assert second == first
+
+
+def test_a_send_cannot_outlive_its_lease(db) -> None:
+    add_event(db, "p8", "payment.captured")
+    run(drain)
+
+    async def slow_merchant(request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(5)
+        return httpx.Response(200)
+
+    async def deliver(pool):
+        async with httpx.AsyncClient(transport=httpx.MockTransport(slow_merchant)) as client:
+            await deliver_one(pool, client, url="http://m.test", secret="s", max_attempts=5,
+                              backoff_base=60, backoff_cap=60, lease_seconds=1.0)
+
+    started = time.monotonic()
+    run(deliver)
+    assert time.monotonic() - started < 3
+    status, error = db.execute("SELECT status, last_error FROM outbox").fetchone()
+    assert status == "pending" and error.startswith("TimeoutError")
+
+
+@pytest.mark.parametrize("text", [r"a\u0000b", r"\ud800", "NaN"])
+def test_webhook_with_text_postgres_cannot_store_is_still_accepted(db, text) -> None:
+    value = text if text == "NaN" else f'"{text}"'
+    body = ('{"event":"payment.captured","payload":{"payment":{"entity":'
+            f'{{"id":"pay_odd","amount":5000,"notes":{{"n":{value}}}}}}}}}}}').encode()
+    secret = get_settings().RAZORPAY_WEBHOOK_SECRET.encode()
+    headers = {"X-Razorpay-Signature": hmac.new(secret, body, hashlib.sha256).hexdigest(),
+               "X-Razorpay-Event-Id": str(uuid4())}
+    with TestClient(api) as client:
+        response = client.post("/webhooks/razorpay", content=body, headers=headers)
+    assert response.json() == {"status": "accepted"}
+
+
+@pytest.mark.parametrize("size", [0, 101])
+def test_page_size_outside_the_gateway_limit_is_refused(size) -> None:
+    with pytest.raises(ValueError, match="RECONCILE_PAGE_SIZE"):
+        Settings(RECONCILE_PAGE_SIZE=size)
+
+
 def test_admin_routes_need_a_login(monkeypatch) -> None:
     settings = Settings(ADMIN_PASSWORD="a-long-password")
     monkeypatch.setattr(app.auth, "get_settings", lambda: settings)
@@ -183,6 +361,15 @@ def test_production_refuses_published_secrets() -> None:
         RAZORPAY_WEBHOOK_SECRET="x" * 32,
         MERCHANT_WEBHOOK_SECRET="y" * 32,
     )
+
+
+def test_settings_default_to_production(monkeypatch) -> None:
+    for name in ("APP_ENV", "RAZORPAY_WEBHOOK_SECRET", "MERCHANT_WEBHOOK_SECRET", "ADMIN_PASSWORD"):
+        monkeypatch.delenv(name, raising=False)
+    for overrides in ({}, {"APP_ENV": "prod"}):
+        with pytest.raises(ValueError, match="Refusing to start"):
+            Settings(_env_file=None, **overrides)
+    Settings(_env_file=None, APP_ENV="development")
 
 
 def test_settings_ignore_compose_only_entries_in_env_file(tmp_path, monkeypatch) -> None:
