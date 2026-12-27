@@ -28,6 +28,19 @@ def _get_secret() -> str:
     return os.environ.get("MERCHANT_WEBHOOK_SECRET", "dev_merchant_secret")
 
 
+def should_fulfil(payload: dict, already_fulfilled: bool) -> bool:
+    """Whether this notification means "ship the order"."""
+    to_state, from_state = payload.get("to_state"), payload.get("from_state")
+    if payload.get("reason") == "refund_failed":
+        # A correction, not a new sale: ship only an order that never was.
+        return to_state in ("captured", "partially_refunded") and not already_fulfilled
+    # Fulfil when the money is first reported captured. A partial refund that
+    # arrives before "captured" also means the payment was captured.
+    return to_state == "captured" or (
+        to_state == "partially_refunded" and from_state in ("created", "failed", "authorized")
+    )
+
+
 @app.post("/events")
 async def receive_event(request: Request):
     global _duplicates
@@ -81,12 +94,7 @@ async def receive_event(request: Request):
 
     _seen_keys.add(idempotency_key)
     _events.append({"idempotency_key": idempotency_key, "payload": payload})
-    # Fulfil when the money is first reported captured. A partial refund that
-    # arrives before "captured" also means the payment was captured.
-    to_state, from_state = payload.get("to_state"), payload.get("from_state")
-    if to_state == "captured" or (
-        to_state == "partially_refunded" and from_state in ("created", "failed", "authorized")
-    ):
+    if should_fulfil(payload, payload.get("gateway_payment_id") in _fulfilments):
         _fulfilments[payload["gateway_payment_id"]] += 1
 
     if random.random() < _config["ack_loss_rate"]:

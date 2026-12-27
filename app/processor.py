@@ -8,7 +8,13 @@ from psycopg_pool import AsyncConnectionPool
 
 from app.config import get_settings
 from app.locks import lock_payment
-from app.state_machine import REFUND_EVENTS, apply_event, refund_progress
+from app.state_machine import (
+    REFUND_EVENTS,
+    REFUND_FAILED,
+    apply_event,
+    refund_progress,
+    state_after_failed_refund,
+)
 from app.telemetry import EVENTS_PROCESSED
 
 log = logging.getLogger("paysentinel.processor")
@@ -32,28 +38,42 @@ def _extract_metadata(entity: dict) -> tuple[str | None, int | None, str | None]
     )
 
 
-async def _record_refund(
-    conn: psycopg.AsyncConnection, gateway: str, payment_id: str, refund: dict
-) -> int:
-    """Store the refund once and return the sum of this payment's known refunds."""
+async def _store_refund(
+    conn: psycopg.AsyncConnection, gateway: str, payment_id: str, refund: dict, status: str
+) -> bool:
+    """Store a refund once. "failed" overrides "processed" and is never undone.
+
+    Returns True if this call added the refund or marked it failed.
+    """
     refund_id, amount = refund.get("id"), refund.get("amount")
-    if isinstance(refund_id, str) and type(amount) is int and amount > 0:
-        await conn.execute(
-            """
-            INSERT INTO refunds (gateway, gateway_refund_id, gateway_payment_id, amount_paise)
-            VALUES (%s, %s, %s, %s)
-            ON CONFLICT DO NOTHING
-            """,
-            (gateway, refund_id, payment_id, amount),
-        )
+    if not (isinstance(refund_id, str) and type(amount) is int and amount > 0):
+        return False
     cursor = await conn.execute(
         """
-        SELECT COALESCE(SUM(amount_paise), 0)::bigint FROM refunds
+        INSERT INTO refunds (gateway, gateway_refund_id, gateway_payment_id, amount_paise, status)
+        VALUES (%s, %s, %s, %s, %s)
+        ON CONFLICT (gateway, gateway_refund_id) DO UPDATE SET status = 'failed'
+            WHERE EXCLUDED.status = 'failed' AND refunds.status <> 'failed'
+        """,
+        (gateway, refund_id, payment_id, amount, status),
+    )
+    return cursor.rowcount == 1
+
+
+async def _refund_totals(
+    conn: psycopg.AsyncConnection, gateway: str, payment_id: str
+) -> tuple[int, bool]:
+    """Return (sum of processed refunds, whether any refund of this payment failed)."""
+    cursor = await conn.execute(
+        """
+        SELECT COALESCE(SUM(amount_paise) FILTER (WHERE status = 'processed'), 0)::bigint,
+               COALESCE(bool_or(status = 'failed'), false)
+        FROM refunds
         WHERE gateway = %s AND gateway_payment_id = %s
         """,
         (gateway, payment_id),
     )
-    return (await cursor.fetchone())[0]
+    return await cursor.fetchone()
 
 
 async def _apply(
@@ -90,16 +110,32 @@ async def _apply(
     payment_id, state, version, order_id, amount_paise, currency, refunded = await cursor.fetchone()
 
     refund = _entity(payload, "refund")
-    total, partial = refunded, False
-    if event_type in REFUND_EVENTS:
-        known = await _record_refund(conn, gateway, gateway_payment_id, refund)
-        total, partial = refund_progress(entity, amount_paise, known, refunded)
+    total, partial, processed = refunded, False, 0
+    newly_failed = has_failed = False
+    if event_type in REFUND_EVENTS or event_type == REFUND_FAILED:
+        status = "failed" if event_type == REFUND_FAILED else "processed"
+        stored = await _store_refund(conn, gateway, gateway_payment_id, refund, status)
+        newly_failed = stored and status == "failed"
+        processed, has_failed = await _refund_totals(conn, gateway, gateway_payment_id)
 
-    result = apply_event(state, event_type, partial=partial)
-    # A further partial refund keeps the state but the merchant still needs to hear of it.
-    more_refunded = total > refunded
-    changed = result.changed or more_refunded
-    outcome = "applied" if changed else result.outcome
+    if has_failed:
+        # The gateway's cumulative amount_refunded may still include the failed
+        # refund, so from now on only processed refunds count for this payment.
+        total = processed
+        new_state = state_after_failed_refund(
+            amount_paise, total, captured=entity.get("captured") is not False
+        )
+        # A failure is news for the merchant even when no total changes.
+        changed = newly_failed or new_state != state or total != refunded
+        outcome = "applied" if changed else "ignored_stale"
+    else:
+        if event_type in REFUND_EVENTS:
+            total, partial = refund_progress(entity, amount_paise, processed, refunded)
+        result = apply_event(state, event_type, partial=partial)
+        new_state = result.new_state
+        # A further partial refund keeps the state but the merchant still needs to hear of it.
+        changed = result.changed or total > refunded
+        outcome = "applied" if changed else result.outcome
 
     cursor = await conn.execute(
         """
@@ -107,7 +143,7 @@ async def _apply(
         VALUES (%s, %s, %s, %s, %s)
         RETURNING id, created_at
         """,
-        (payment_id, event_id, state, result.new_state, outcome),
+        (payment_id, event_id, state, new_state, outcome),
     )
     transition_id, occurred_at = await cursor.fetchone()
     if not changed:
@@ -120,7 +156,7 @@ async def _apply(
         SET state = %s, version = %s, refunded_paise = %s, updated_at = now()
         WHERE id = %s
         """,
-        (result.new_state, version, total, payment_id),
+        (new_state, version, total, payment_id),
     )
     idempotency_key = f"{gateway}:{gateway_payment_id}:v{version}"
     body = {
@@ -131,7 +167,7 @@ async def _apply(
         "amount_paise": amount_paise,
         "currency": currency,
         "from_state": state,
-        "to_state": result.new_state,
+        "to_state": new_state,
         "amount_refunded_paise": total,
         "version": version,
         "occurred_at": occurred_at.isoformat(),
@@ -139,6 +175,8 @@ async def _apply(
     if refund.get("id"):
         body["refund_id"] = refund.get("id")
         body["refund_amount_paise"] = refund.get("amount")
+    if newly_failed:
+        body["reason"] = "refund_failed"
     await conn.execute(
         """
         INSERT INTO outbox (payment_id, transition_id, idempotency_key, version, payload, next_attempt_at)

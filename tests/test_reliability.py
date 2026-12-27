@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import hmac
+import itertools
 import time
 from uuid import uuid4
 
@@ -19,6 +20,7 @@ from app.config import Settings, get_settings
 from app.delivery import _claim, deliver_one
 from app.main import app as api
 from app.reconciler import reconcile_once
+from merchant_mock.main import should_fulfil
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -48,10 +50,11 @@ async def drain(pool) -> None:
         pass
 
 
-def add_event(db, pid, event_type, *, amount=5000, refund=None, **entity) -> None:
+def add_event(db, pid, event_type, *, amount=5000, refund=None, refund_id=None, **entity) -> None:
     payload = {"payload": {"payment": {"entity": {"id": pid, "amount": amount, **entity}}}}
     if refund:
-        payload["payload"]["refund"] = {"entity": {"id": f"rfnd_{uuid4().hex[:8]}", "amount": refund}}
+        refund_id = refund_id or f"rfnd_{uuid4().hex[:8]}"
+        payload["payload"]["refund"] = {"entity": {"id": refund_id, "amount": refund}}
     db.execute(
         """INSERT INTO events (gateway, gateway_event_id, event_type, gateway_payment_id, payload)
            VALUES ('test', %s, %s, %s, %s)""",
@@ -279,6 +282,116 @@ def test_failing_refund_list_does_not_stop_payment_repairs(db) -> None:
         return httpx.Response(200, json={"items": [{"id": "p6", "amount": 5000, "status": "captured"}]})
 
     assert reconcile_against(handler)["repaired_missing"] == 1
+
+
+def listing(payments: list, refunds: list | None = None):
+    """A gateway whose two list calls return exactly these records."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        items = refunds or [] if request.url.path == "/v1/refunds" else payments
+        return httpx.Response(200, json={"items": items})
+
+    return handler
+
+
+def test_a_record_postgres_cannot_store_does_not_stop_the_reconciler(db) -> None:
+    items = [
+        {"id": "odd", "amount": 5000, "status": "captured", "notes": {"n": "a\x00b"}},
+        {"id": "next", "amount": 5000, "status": "captured"},
+    ]
+    assert reconcile_against(listing(items))["repaired_missing"] == 2
+    run(drain)
+    assert payment(db, "odd")[0] == payment(db, "next")[0] == "captured"
+
+
+def test_a_record_that_cannot_be_repaired_is_counted_and_the_rest_are(db) -> None:
+    items = [
+        {"amount": 5000, "status": "captured"},  # no id
+        {"id": "garbled", "status": "captured", "amount_refunded": "oops"},
+        {"id": "next", "amount": 5000, "status": "captured"},
+    ]
+    stats = reconcile_against(listing(items, [{"id": "rfnd_x", "status": "processed"}]))
+    assert (stats["errors"], stats["repaired_missing"]) == (3, 1)
+
+
+def sales(db) -> int:
+    """How many times a merchant following the mock's rule would ship this order."""
+    count = 0
+    for body in outbox(db):
+        count += should_fulfil(body, count > 0)
+    return count
+
+
+def test_a_failed_refund_is_taken_back_and_the_merchant_told(db) -> None:
+    add_event(db, "r1", "payment.captured")
+    # What the reconciler records when amount_refunded includes a refund still in progress.
+    add_event(db, "r1", "refund.processed", amount_refunded=2468, refund_status="partial")
+    run(drain)
+    assert payment(db, "r1")[:2] == ("partially_refunded", 2468)
+
+    add_event(db, "r1", "refund.failed", refund=2468, refund_id="rfnd_1", amount_refunded=0)
+    run(drain)
+    assert payment(db, "r1")[:2] == ("captured", 0)
+    last = outbox(db)[-1]
+    assert (last["from_state"], last["to_state"], last["reason"], last["refund_id"]) == (
+        "partially_refunded", "captured", "refund_failed", "rfnd_1")
+    assert sales(db) == 1
+
+
+def test_the_merchant_hears_of_a_failed_refund_once_even_if_no_total_changes(db) -> None:
+    add_event(db, "r2", "payment.captured")
+    add_event(db, "r2", "refund.failed", refund=100, refund_id="rfnd_2")
+    add_event(db, "r2", "refund.failed", refund=100, refund_id="rfnd_2")  # sent again
+    run(drain)
+    assert [e.get("reason") for e in outbox(db)] == [None, "refund_failed"]
+    assert sales(db) == 1
+
+
+def test_failed_refunds_give_the_same_result_in_any_order(db) -> None:
+    events = [
+        ("payment.captured", {}),
+        ("refund.processed", {"refund": 1000, "refund_id": "good", "amount_refunded": 3468}),
+        ("refund.failed", {"refund": 2468, "refund_id": "bad", "amount_refunded": 1000}),
+        ("refund.processed", {"amount_refunded": 2468, "refund_status": "partial"}),  # old snapshot
+    ]
+    for order in itertools.permutations(events):
+        db.execute("TRUNCATE events, payments, refunds CASCADE")
+        for event_type, fields in order:
+            add_event(db, "r3", event_type, **fields)
+        run(drain)
+        names = [name for name, _ in order]
+        assert payment(db, "r3")[:2] == ("partially_refunded", 1000), names
+        assert outbox(db)[-1]["to_state"] == "partially_refunded", names
+        assert sales(db) == 1, names
+
+
+def test_a_failed_auto_refund_does_not_look_like_a_capture(db) -> None:
+    # Razorpay also refunds authorizations that were never captured.
+    add_event(db, "r4", "payment.authorized", captured=False)
+    add_event(db, "r4", "refund.processed", status="refunded", amount_refunded=5000, captured=False)
+    add_event(db, "r4", "refund.failed", refund=5000, amount_refunded=0, captured=False)
+    run(drain)
+    assert payment(db, "r4")[:2] == ("authorized", 0)
+    assert sales(db) == 0
+
+
+def test_the_reconciler_takes_back_a_refund_it_counted_before_it_failed(db) -> None:
+    add_event(db, "r5", "payment.captured")
+    run(drain)
+    item = {"id": "r5", "amount": 5000, "status": "captured", "amount_refunded": 2468}
+    reconcile_against(listing([item]))
+    run(drain)
+    assert payment(db, "r5")[:2] == ("partially_refunded", 2468)
+
+    refund = {"id": "rfnd_5", "payment_id": "r5", "amount": 2468, "status": "failed"}
+    gateway = listing([{**item, "amount_refunded": 0}], [refund])  # its webhook was lost
+    assert reconcile_against(gateway)["repaired_stale"] == 1
+    run(drain)
+    assert payment(db, "r5")[:2] == ("captured", 0)
+    assert outbox(db)[-1]["reason"] == "refund_failed"
+
+    again = reconcile_against(gateway)
+    assert (again["repaired_stale"], again["errors"]) == (0, 0)
 
 
 def test_update_created_while_an_earlier_one_waits_is_deferred_too(db) -> None:
