@@ -281,6 +281,36 @@ def test_failing_refund_list_does_not_stop_payment_repairs(db) -> None:
     assert reconcile_against(handler)["repaired_missing"] == 1
 
 
+def listing(payments: list, refunds: list | None = None):
+    """A gateway whose two list calls return exactly these records."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        items = refunds or [] if request.url.path == "/v1/refunds" else payments
+        return httpx.Response(200, json={"items": items})
+
+    return handler
+
+
+def test_a_record_postgres_cannot_store_does_not_stop_the_reconciler(db) -> None:
+    items = [
+        {"id": "odd", "amount": 5000, "status": "captured", "notes": {"n": "a\x00b"}},
+        {"id": "next", "amount": 5000, "status": "captured"},
+    ]
+    assert reconcile_against(listing(items))["repaired_missing"] == 2
+    run(drain)
+    assert payment(db, "odd")[0] == payment(db, "next")[0] == "captured"
+
+
+def test_a_record_that_cannot_be_repaired_is_counted_and_the_rest_are(db) -> None:
+    items = [
+        {"amount": 5000, "status": "captured"},  # no id
+        {"id": "garbled", "status": "captured", "amount_refunded": "oops"},
+        {"id": "next", "amount": 5000, "status": "captured"},
+    ]
+    stats = reconcile_against(listing(items, [{"id": "rfnd_x", "status": "processed"}]))
+    assert (stats["errors"], stats["repaired_missing"]) == (3, 1)
+
+
 def test_update_created_while_an_earlier_one_waits_is_deferred_too(db) -> None:
     add_event(db, "p7", "payment.authorized")
     run(drain)

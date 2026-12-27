@@ -2,7 +2,6 @@ import hashlib
 import hmac
 import json
 import logging
-import math
 import time
 
 from fastapi import APIRouter, Request
@@ -11,26 +10,11 @@ from psycopg.types.json import Jsonb
 
 from app import db
 from app.config import get_settings
+from app.jsonsafe import storable
 from app.metrics import WEBHOOK_DURATION_SECONDS, WEBHOOK_REQUESTS_TOTAL
 
 router = APIRouter()
 log = logging.getLogger("paysentinel.webhooks")
-
-
-def _storable(value: object) -> object:
-    """Drop what jsonb rejects (NUL, unpaired surrogates, NaN, Infinity).
-
-    Storing such a body unchanged would fail on every retry, losing the event.
-    """
-    if isinstance(value, str):
-        return value.replace("\x00", "").encode("utf-8", "replace").decode("utf-8")
-    if isinstance(value, float) and not math.isfinite(value):
-        return None
-    if isinstance(value, dict):
-        return {_storable(key): _storable(item) for key, item in value.items()}
-    if isinstance(value, list):
-        return [_storable(item) for item in value]
-    return value
 
 
 def _extract_payment_id(body: dict) -> str | None:
@@ -68,7 +52,7 @@ async def razorpay_webhook(request: Request):
             return JSONResponse(status_code=400, content={"error": "invalid_json"})
         if not isinstance(body, dict):
             return JSONResponse(status_code=400, content={"error": "invalid_json"})
-        body = _storable(body)  # the signature was checked on the original bytes
+        body = storable(body)  # the signature was checked on the original bytes
 
         event_type = body.get("event")
         if not isinstance(event_type, str) or not event_type:
