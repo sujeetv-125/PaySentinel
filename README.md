@@ -54,6 +54,10 @@ Refunds are tracked by refund ID and amount. A merchant may receive `partially_r
 `refunded` without an earlier `captured` if that webhook was late or lost; `partially_refunded`
 always means the money was captured.
 
+The one exception is a failed refund. The payment steps back to what its processed refunds add up to,
+and the merchant gets an update with `"reason": "refund_failed"`, to be treated as a correction and
+not as a new sale. A failed refund stays failed, so arrival order still does not matter.
+
 ## Guarantees
 
 Delivery is at-least-once with an idempotency key, not exactly-once.
@@ -80,6 +84,11 @@ deduplicate on `idempotency_key` **inside the signed body**. See `merchant_mock/
   `version` older than one they already applied.
 - The reconciler lists payments and refunds from the last 24 hours and re-checks unfinished payments
   from the last 5 days.
+- Not yet verified: if Razorpay's `amount_refunded` includes refunds still in progress, the reconciler
+  can report one early. It is taken back when the failure arrives by webhook or shows up in the
+  24-hour refund list, and not otherwise.
+- After a failed refund, only processed refunds known by ID are counted, so another refund whose
+  webhook was lost is recovered only from the 24-hour refund list.
 
 ## Quickstart (local)
 
@@ -127,7 +136,8 @@ Only Caddy is published, with automatic HTTPS. Unless `APP_ENV=development`, the
 start with the development secrets or without an admin password. Everything except
 `/webhooks/razorpay` and `/health` needs the admin login. In the Razorpay
 dashboard, set the webhook URL to `https://<DOMAIN>/webhooks/razorpay` with the same secret, and
-enable the `payment.authorized`, `payment.captured`, `payment.failed` and `refund.processed` events.
+enable the `payment.authorized`, `payment.captured`, `payment.failed`, `refund.processed` and
+`refund.failed` events.
 
 **Public demo** (simulated data only, on its own server or `.env`): add
 `-f docker-compose.demo.yml`. Visitors can view the dashboard and press **Inject failures**, at most

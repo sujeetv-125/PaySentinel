@@ -152,3 +152,22 @@ def test_unsigned_header_cannot_replay_a_delivery() -> None:
     replay = client.post("/events", content=body, headers=_signed_headers("another-key", body))
     assert replay.status_code == 400
     assert client.get("/received").json()["fulfilments"]["pay_7"] == 1
+
+
+def _send(key: str, payment_id: str, from_state: str, to_state: str, **extra: str) -> None:
+    body = json.dumps({"idempotency_key": key, "gateway_payment_id": payment_id,
+                       "from_state": from_state, "to_state": to_state, **extra}).encode()
+    assert client.post("/events", content=body, headers=_signed_headers(key, body)).status_code == 200
+
+
+def test_a_correction_after_a_failed_refund_is_not_a_second_sale() -> None:
+    _send("k1", "pay_8", "authorized", "captured")
+    _send("k2", "pay_8", "captured", "refunded")
+    _send("k3", "pay_8", "refunded", "captured", reason="refund_failed")
+    assert client.get("/received").json()["fulfilments"]["pay_8"] == 1
+
+
+def test_a_correction_fulfils_an_order_that_never_was() -> None:
+    _send("k4", "pay_9", "authorized", "refunded")
+    _send("k5", "pay_9", "refunded", "captured", reason="refund_failed")
+    assert client.get("/received").json()["fulfilments"]["pay_9"] == 1

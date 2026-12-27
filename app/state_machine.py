@@ -8,6 +8,8 @@ An event only ever moves a payment forward, so the final state depends on which
 events arrived, not on their order. "failed" ranks below "authorized" because
 Razorpay can authorize a payment after reporting it as failed (late
 authorization).
+
+The one exception is a failed refund: see state_after_failed_refund.
 """
 
 from dataclasses import dataclass
@@ -23,6 +25,7 @@ STATES = (CREATED, FAILED, AUTHORIZED, CAPTURED, PARTIALLY_REFUNDED, REFUNDED)
 RANK: dict[str, int] = {state: rank for rank, state in enumerate(STATES)}
 
 REFUND_EVENTS = frozenset({"refund.processed", "payment.refunded"})
+REFUND_FAILED = "refund.failed"
 
 EVENT_TO_STATE: dict[str, str] = {
     "payment.authorized": AUTHORIZED,
@@ -80,6 +83,20 @@ def refund_progress(
     if full:
         return (amount if amount is not None else total), False
     return total, True
+
+
+def state_after_failed_refund(amount: int | None, processed: int, *, captured: bool) -> str:
+    """The state of a payment with a failed refund, from its processed refunds only.
+
+    A payment can move backwards here, because money reported as refunded never
+    left. `captured` is False when Razorpay was automatically refunding an
+    authorization that had never been captured.
+    """
+    if processed <= 0:
+        return CAPTURED if captured else AUTHORIZED
+    if amount is not None and processed >= amount:
+        return REFUNDED
+    return PARTIALLY_REFUNDED
 
 
 def fold_events(event_types: list[str], start: str = CREATED) -> str:

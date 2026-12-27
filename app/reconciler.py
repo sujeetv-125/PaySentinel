@@ -157,32 +157,37 @@ async def _repair(
     current, refunded = local or ("created", 0)
     reported = item.get("amount_refunded") or 0
     more_refunded = reported > refunded
-    if current == target and not more_refunded:
-        stats["matched"] += 1
-        if refund:  # already reflected in our totals: just remember the refund id
-            async with pool.connection() as conn:
-                await conn.execute(
-                    """
-                    INSERT INTO refunds (gateway, gateway_refund_id, gateway_payment_id, amount_paise)
-                    VALUES (%s, %s, %s, %s) ON CONFLICT DO NOTHING
-                    """,
-                    (gateway, refund["id"], payment_id, refund["amount"]),
-                )
-        return
-
-    partial = target == "partially_refunded"
-    event_type = "refund.processed" if (refund or partial) else STATUS_TO_EVENT[item["status"]]
-    if not apply_event(current, event_type, partial=partial).changed and not more_refunded:
-        stats["skipped_ahead"] += 1
-        return
-
-    # Deterministic ids make repairs idempotent.
-    if refund:
-        gateway_event_id = f"reconcile:refund:{refund['id']}"
-    elif partial:
-        gateway_event_id = f"reconcile:{payment_id}:{target}:{reported}"
+    if refund and refund.get("status") == "failed":
+        # Always reported: the merchant must hear of it even if no total changes.
+        event_type = "refund.failed"
+        gateway_event_id = f"reconcile:refund-failed:{refund['id']}"
     else:
-        gateway_event_id = f"reconcile:{payment_id}:{item['status']}"
+        if current == target and not more_refunded:
+            stats["matched"] += 1
+            if refund:  # already reflected in our totals: just remember the refund id
+                async with pool.connection() as conn:
+                    await conn.execute(
+                        """
+                        INSERT INTO refunds (gateway, gateway_refund_id, gateway_payment_id, amount_paise)
+                        VALUES (%s, %s, %s, %s) ON CONFLICT DO NOTHING
+                        """,
+                        (gateway, refund["id"], payment_id, refund["amount"]),
+                    )
+            return
+
+        partial = target == "partially_refunded"
+        event_type = "refund.processed" if (refund or partial) else STATUS_TO_EVENT[item["status"]]
+        if not apply_event(current, event_type, partial=partial).changed and not more_refunded:
+            stats["skipped_ahead"] += 1
+            return
+
+        # Deterministic ids make repairs idempotent.
+        if refund:
+            gateway_event_id = f"reconcile:refund:{refund['id']}"
+        elif partial:
+            gateway_event_id = f"reconcile:{payment_id}:{target}:{reported}"
+        else:
+            gateway_event_id = f"reconcile:{payment_id}:{item['status']}"
     entities = {"payment": {"entity": item}}
     if refund:
         entities["refund"] = {"entity": refund}
@@ -245,6 +250,12 @@ def _with_ids(records: list, *keys: str) -> list[dict]:
     ]
 
 
+def _is_news(refund: dict, recorded: dict[str, str]) -> bool:
+    """Not recorded yet, or recorded as processed and failed since."""
+    was = recorded.get(refund["id"])
+    return was is None or (refund["status"] == "failed" and was != "failed")
+
+
 async def _check_payment(
     pool: AsyncConnectionPool, api: Gateway, gateway: str, payment_id: str
 ) -> dict | None:
@@ -294,7 +305,7 @@ async def reconcile_once(
     items = _with_ids(all_payments, "id")
     listed = {item["id"]: item for item in items}
     usable_refunds = _with_ids(all_refunds, "id", "payment_id")
-    recent = [r for r in usable_refunds if r.get("status") == "processed"]
+    recent = [r for r in usable_refunds if r.get("status") in ("processed", "failed")]
     stats = dict.fromkeys(
         (
             "checked", "matched", "repaired_missing", "repaired_stale", "already_requested",
@@ -320,11 +331,14 @@ async def reconcile_once(
     if recent:
         async with pool.connection() as conn:
             cursor = await conn.execute(
-                "SELECT gateway_refund_id FROM refunds WHERE gateway = %s AND gateway_refund_id = ANY(%s)",
+                """
+                SELECT gateway_refund_id, status FROM refunds
+                WHERE gateway = %s AND gateway_refund_id = ANY(%s)
+                """,
                 (gateway, [r["id"] for r in recent]),
             )
-            known = {row[0] for row in await cursor.fetchall()}
-        for refund in (r for r in recent if r["id"] not in known):
+            recorded = dict(await cursor.fetchall())
+        for refund in (r for r in recent if _is_news(r, recorded)):
             payment_id = refund["payment_id"]
             item = listed.get(payment_id) or await _check_payment(pool, api, gateway, payment_id)
             if item is None:
