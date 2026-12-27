@@ -77,15 +77,19 @@ deduplicate on `idempotency_key` **inside the signed body**. See `merchant_mock/
 
 ## Limits
 
-- Tested against the bundled simulator, **not yet against real Razorpay**. Start with Test Mode keys.
-  Test Mode does not simulate late authorization.
+- Verified against Razorpay Test Mode (capture, failure, partial and full refunds, failed refund,
+  and reconciler repair; redacted payloads are replayed forwards and backwards in
+  `tests/test_real_payloads.py`), **not yet against live Razorpay**. Test Mode does not simulate
+  late authorization. Runbook: [docs/testmode.md](docs/testmode.md).
 - One PostgreSQL instance: no replication or failover.
 - After a delivery is dead-lettered, later versions are sent without it. Consumers should ignore a
   `version` older than one they already applied.
 - The reconciler lists payments and refunds from the last 24 hours and re-checks unfinished payments
   from the last 5 days.
-- Not yet verified: if Razorpay's `amount_refunded` includes refunds still in progress, the reconciler
-  can report one early. It is taken back when the failure arrives by webhook or shows up in the
+- Verified in Test Mode: Razorpay counts a `pending` refund in `amount_refunded` (with
+  `refund_status=partial`) before it is processed, then resets `amount_refunded` to `0` if the
+  refund fails. Because of this, the reconciler can report a refund early if it polls while the
+  refund is `pending`; it is taken back when the failure arrives by webhook or shows up in the
   24-hour refund list, and not otherwise.
 - After a failed refund, only processed refunds known by ID are counted, so another refund whose
   webhook was lost is recovered only from the 24-hour refund list.
@@ -93,7 +97,7 @@ deduplicate on `idempotency_key` **inside the signed body**. See `merchant_mock/
 ## Quickstart (local)
 
 ```bash
-git clone https://github.com/sujeetv-125/PaySentinel.git
+git clone [https://github.com/sujeetv-125/PaySentinel.git](https://github.com/sujeetv-125/PaySentinel.git)
 cd PaySentinel
 docker compose up --build -d
 curl localhost:8000/health

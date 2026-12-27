@@ -1,0 +1,55 @@
+{
+  "payment_id": "pay_UGwKZsjkS8otkA",
+  "expected": {
+    "state": "failed",
+    "refunded_paise": 0
+  },
+  "events": [
+    {
+      "type": "payment.failed",
+      "source": "reconciler",
+      "payload": {
+        "event": "payment.failed",
+        "entity": "event",
+        "payload": {
+          "payment": {
+            "entity": {
+              "id": "pay_UGwKZsjkS8otkA",
+              "fee": null,
+              "tax": null,
+              "vpa": null,
+              "bank": "redacted",
+              "email": "redacted",
+              "notes": {},
+              "amount": 200000,
+              "entity": "payment",
+              "method": "netbanking",
+              "status": "failed",
+              "wallet": null,
+              "card_id": null,
+              "contact": "redacted",
+              "captured": false,
+              "currency": "INR",
+              "order_id": "order_UGwKH6v5NoDPhc",
+              "created_at": 1798345860,
+              "error_code": "redacted",
+              "error_step": "redacted",
+              "invoice_id": null,
+              "description": "redacted",
+              "error_reason": "redacted",
+              "error_source": "redacted",
+              "acquirer_data": {
+                "bank_transaction_id": null
+              },
+              "international": false,
+              "refund_status": null,
+              "amount_refunded": 0,
+              "error_description": "redacted"
+            }
+          }
+        },
+        "synthetic": true
+      }
+    }
+  ]
+}

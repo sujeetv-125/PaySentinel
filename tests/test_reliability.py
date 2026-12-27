@@ -498,10 +498,13 @@ def test_oversized_request_is_refused() -> None:
         assert client.post("/webhooks/razorpay", content=b"x" * 2_000_000).status_code == 413
 
 
-def test_production_refuses_published_secrets() -> None:
+def test_production_refuses_published_secrets(monkeypatch) -> None:
+    for name in ("RAZORPAY_WEBHOOK_SECRET", "MERCHANT_WEBHOOK_SECRET"):
+        monkeypatch.delenv(name, raising=False)
     with pytest.raises(ValueError, match="RAZORPAY_WEBHOOK_SECRET"):
-        Settings(APP_ENV="production", ADMIN_PASSWORD="a-long-password")
+        Settings(_env_file=None, APP_ENV="production", ADMIN_PASSWORD="a-long-password")
     Settings(
+        _env_file=None,
         APP_ENV="production",
         ADMIN_PASSWORD="a-long-password",
         RAZORPAY_WEBHOOK_SECRET="x" * 32,
