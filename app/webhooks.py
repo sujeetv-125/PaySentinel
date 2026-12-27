@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import hmac
 import json
@@ -61,17 +62,19 @@ async def razorpay_webhook(request: Request):
         gateway_payment_id = _extract_payment_id(body)
 
         try:
-            async with db.pool.connection() as conn:
-                cursor = await conn.execute(
-                    """
-                    INSERT INTO events (gateway, gateway_event_id, event_type, gateway_payment_id, payload)
-                    VALUES ('razorpay', %s, %s, %s, %s)
-                    ON CONFLICT (gateway, gateway_event_id) DO NOTHING
-                    RETURNING id
-                    """,
-                    (event_id, event_type, gateway_payment_id, Jsonb(body)),
-                )
-                row = await cursor.fetchone()
+            # Covers waiting for a connection and the insert itself.
+            async with asyncio.timeout(db.DEADLINE_SECONDS):
+                async with db.pool.connection() as conn:
+                    cursor = await conn.execute(
+                        """
+                        INSERT INTO events (gateway, gateway_event_id, event_type, gateway_payment_id, payload)
+                        VALUES ('razorpay', %s, %s, %s, %s)
+                        ON CONFLICT (gateway, gateway_event_id) DO NOTHING
+                        RETURNING id
+                        """,
+                        (event_id, event_type, gateway_payment_id, Jsonb(body)),
+                    )
+                    row = await cursor.fetchone()
         except Exception:
             log.exception("could not store webhook %r", event_id)
             return JSONResponse(status_code=503, content={"error": "storage_unavailable"})
