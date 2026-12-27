@@ -15,6 +15,7 @@ from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
 
 import app.auth
+import app.db
 import app.processor
 from app.config import Settings, get_settings
 from app.delivery import _claim, deliver_one
@@ -435,6 +436,38 @@ def test_webhook_with_text_postgres_cannot_store_is_still_accepted(db, text) -> 
     with TestClient(api) as client:
         response = client.post("/webhooks/razorpay", content=body, headers=headers)
     assert response.json() == {"status": "accepted"}
+
+
+@pytest.mark.parametrize("stuck", ["no free connection", "locked table"])
+def test_a_stuck_database_is_reported_before_razorpay_gives_up(db, monkeypatch, stuck) -> None:
+    body = b'{"event":"payment.captured"}'
+    secret = get_settings().RAZORPAY_WEBHOOK_SECRET.encode()
+    headers = {"X-Razorpay-Signature": hmac.new(secret, body, hashlib.sha256).hexdigest(),
+               "X-Razorpay-Event-Id": str(uuid4())}
+
+    async def post(pool):
+        monkeypatch.setattr(app.db, "pool", pool)
+        transport = httpx.ASGITransport(app=api)
+        async with httpx.AsyncClient(transport=transport, base_url="http://app.test") as client:
+            request = client.post("/webhooks/razorpay", content=body, headers=headers)
+            return await asyncio.wait_for(request, 8)
+
+    async def scenario():
+        url = get_settings().DATABASE_URL
+        async with AsyncConnectionPool(url, min_size=1, max_size=1, open=False) as pool:
+            await pool.wait()
+            if stuck == "no free connection":
+                async with pool.connection():
+                    return await post(pool)
+            with db.transaction():
+                db.execute("LOCK TABLE events IN ACCESS EXCLUSIVE MODE")
+                return await post(pool)
+
+    started = time.monotonic()
+    response = asyncio.run(scenario())
+    assert response.status_code == 503
+    assert time.monotonic() - started < 5
+    assert db.execute("SELECT count(*) FROM events").fetchone() == (0,)
 
 
 @pytest.mark.parametrize("size", [0, 101])
