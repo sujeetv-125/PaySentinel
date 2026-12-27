@@ -1,0 +1,18 @@
+# Razorpay Test Mode on your own machine. Instructions: docs/testmode.md.
+#   docker compose -f docker-compose.yml -f docker-compose.testmode.yml --profile reconcile up --build -d
+# A public URL exposes the whole app, so it runs with the production checks:
+# it will not start with the published dev secrets or without an admin password.
+services:
+  app:
+    environment:
+      APP_ENV: production
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?set ADMIN_PASSWORD (12+ characters) in .env}
+      RAZORPAY_WEBHOOK_SECRET: ${RAZORPAY_WEBHOOK_SECRET:?set RAZORPAY_WEBHOOK_SECRET in .env}
+      MERCHANT_WEBHOOK_SECRET: ${MERCHANT_WEBHOOK_SECRET:?set MERCHANT_WEBHOOK_SECRET in .env}
+  reconciler:
+    environment:
+      GATEWAY_API_BASE_URL: https://api.razorpay.com
+      RAZORPAY_KEY_ID: ${RAZORPAY_KEY_ID:?set your rzp_test_ key id in .env}
+      RAZORPAY_KEY_SECRET: ${RAZORPAY_KEY_SECRET:?set your test key secret in .env}
+      RECONCILE_INTERVAL: "30"
+      RECONCILE_MIN_AGE_SECONDS: "30"
