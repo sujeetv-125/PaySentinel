@@ -26,6 +26,7 @@ from app import db
 from app.config import get_settings
 from app.jsonsafe import storable
 from app.migrate import run_migrations
+from app.privacy import without_customer_details
 from app.state_machine import apply_event
 from app.telemetry import setup_logging
 
@@ -238,7 +239,9 @@ async def _repair(
     entities = {"payment": {"entity": item}}
     if refund:
         entities["refund"] = {"entity": refund}
-    payload = {"entity": "event", "event": event_type, "synthetic": True, "payload": entities}
+    payload = without_customer_details(
+        {"entity": "event", "event": event_type, "synthetic": True, "payload": entities}
+    )
     kind = "stale" if local else "missing"
 
     async with pool.connection() as conn:

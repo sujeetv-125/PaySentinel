@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import hmac
 import itertools
+import json
 import time
 from uuid import uuid4
 
@@ -298,7 +299,7 @@ def listing(payments: list, refunds: list | None = None):
 
 def test_a_record_postgres_cannot_store_does_not_stop_the_reconciler(db) -> None:
     items = [
-        {"id": "odd", "amount": 5000, "status": "captured", "notes": {"n": "a\x00b"}},
+        {"id": "odd", "amount": 5000, "status": "captured", "error_description": "a\x00b"},
         {"id": "next", "amount": 5000, "status": "captured"},
     ]
     assert reconcile_against(listing(items))["repaired_missing"] == 2
@@ -506,6 +507,36 @@ def test_an_unfinished_payment_is_not_fetched_again_on_every_pass(db) -> None:
     assert reconcile_against(handler, **options)["rechecked"] == 0
 
 
+PRIVATE = {"email": "asha@example.com", "contact": "+919000000000", "vpa": "asha@upi",
+           "notes": {"name": "Asha"}, "card": {"last4": "4321"}, "upi": {"vpa": "asha@upi"}}
+
+
+def stored_payloads(db) -> str:
+    return str([row[0] for row in db.execute("SELECT payload FROM events").fetchall()])
+
+
+def test_customer_details_from_a_webhook_are_not_stored(db) -> None:
+    entity = {"id": "pay_private", "amount": 5000, "status": "captured", **PRIVATE}
+    body = json.dumps({"event": "payment.captured",
+                       "payload": {"payment": {"entity": entity}}}).encode()
+    secret = get_settings().RAZORPAY_WEBHOOK_SECRET.encode()
+    headers = {"X-Razorpay-Signature": hmac.new(secret, body, hashlib.sha256).hexdigest(),
+               "X-Razorpay-Event-Id": str(uuid4())}
+    with TestClient(api) as client:
+        assert client.post("/webhooks/razorpay", content=body, headers=headers).status_code == 200
+    stored = stored_payloads(db)
+    assert "pay_private" in stored
+    assert not any(value in stored for value in ("asha", "Asha", "9000000000", "4321"))
+
+
+def test_customer_details_from_the_gateway_api_are_not_stored(db) -> None:
+    item = {"id": "pay_api", "amount": 5000, "status": "captured", **PRIVATE}
+    assert reconcile_against(listing([item]))["repaired_missing"] == 1
+    stored = stored_payloads(db)
+    assert "pay_api" in stored
+    assert not any(value in stored for value in ("asha", "Asha", "9000000000", "4321"))
+
+
 def test_update_created_while_an_earlier_one_waits_is_deferred_too(db) -> None:
     add_event(db, "p7", "payment.authorized")
     run(drain)
@@ -540,7 +571,7 @@ def test_a_send_cannot_outlive_its_lease(db) -> None:
 def test_webhook_with_text_postgres_cannot_store_is_still_accepted(db, text) -> None:
     value = text if text == "NaN" else f'"{text}"'
     body = ('{"event":"payment.captured","payload":{"payment":{"entity":'
-            f'{{"id":"pay_odd","amount":5000,"notes":{{"n":{value}}}}}}}}}}}').encode()
+            f'{{"id":"pay_odd","amount":5000,"error_description":{value}}}}}}}}}').encode()
     secret = get_settings().RAZORPAY_WEBHOOK_SECRET.encode()
     headers = {"X-Razorpay-Signature": hmac.new(secret, body, hashlib.sha256).hexdigest(),
                "X-Razorpay-Event-Id": str(uuid4())}

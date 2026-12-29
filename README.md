@@ -33,8 +33,9 @@ flowchart LR
     R -->|synthetic events| DB
 ```
 
-1. **Ingest** (`POST /webhooks/razorpay`): verify the HMAC signature on the raw body, insert with
-   `ON CONFLICT DO NOTHING`, return 200 only after the commit.
+1. **Ingest** (`POST /webhooks/razorpay`): verify the HMAC signature on the raw body, drop customer
+   details (email, phone, VPA, card, notes), insert with `ON CONFLICT DO NOTHING`, return 200 only
+   after the commit.
 2. **Process**: claim one event with `FOR UPDATE SKIP LOCKED`, lock the payment, apply the state
    machine, write transition and outbox rows in the same transaction. A failing event is retried with
    backoff and set aside after 8 attempts, so it cannot block the queue.
