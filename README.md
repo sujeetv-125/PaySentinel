@@ -59,7 +59,8 @@ always means the money was captured.
 
 The one exception is a failed refund. The payment steps back to what its processed refunds add up to,
 and the merchant gets an update with `"reason": "refund_failed"`. It is a correction, not a new sale,
-which the merchant contract below already handles. A failed refund stays failed, so arrival order still does not matter.
+which the merchant contract below already handles. A failed refund stays failed, so arrival order
+still does not matter.
 
 ## Guarantees
 
@@ -74,6 +75,7 @@ Delivery is at-least-once with an idempotency key, not exactly-once.
 | One bad event does not stop the queue | retry, then dead-letter | tests |
 | A worker crash loses nothing | one transaction for processing, leases for delivery | chaos with `kill -9` |
 | Missed webhooks are repaired | reconciler | chaos with drops and an outage |
+| No refund is reported that the gateway did not process | only processed refunds are counted | tests, chaos I7 |
 
 ## Merchant contract
 
@@ -83,6 +85,25 @@ Delivery is at-least-once with an idempotency key, not exactly-once.
 4. Act on `to_state`, not on the change: ship once, when it is `captured` or `partially_refunded`.
 
 `merchant_mock/main.py` follows these rules.
+
+## Design decisions
+
+- **PostgreSQL is the queue.** The state change and the outgoing message commit in one transaction (a
+  transactional outbox), so there is no broker that can disagree with the database. The price is
+  polling, and one database bounds throughput.
+- **Events are claimed with `FOR UPDATE SKIP LOCKED`.** That locks the event, not the payment, so an
+  advisory lock per payment is taken before anything is read. The later `UPDATE` of the payment row
+  would serialise two workers too; the advisory lock keeps that true if the statements are reordered.
+- **Delivery uses leases, not open transactions.** A crash after sending means the merchant gets the
+  update again, which is why it deduplicates.
+- **Repairs are synthetic events.** They share the state machine, outbox and audit trail with
+  webhooks, and `events.source` records which was which.
+- **Refunded money comes from refunds, not totals.** Seen in Test Mode: Razorpay counts a `pending`
+  refund in `amount_refunded` and resets it if the refund fails. When that number disagrees, the
+  reconciler fetches `/v1/payments/{id}/refunds` and counts only processed ones.
+- **What gives out first:** the reconciler's API budget (`RECONCILE_MAX_RPS`), because unfinished
+  payments and pending refunds are fetched one at a time, then the single database. The production
+  file runs one worker; add more with `--scale worker=3`.
 
 ## Limits
 
@@ -98,10 +119,6 @@ Delivery is at-least-once with an idempotency key, not exactly-once.
   15 minutes can take up to an hour to repair. A refund webhook lost on a payment older than 24 hours
   is only noticed while the refund is in that 24-hour list, unless it was already seen pending.
 - Unfinished payments from the last 5 days are fetched one by one, 50 per pass at most.
-- Seen in Test Mode: Razorpay counts a `pending` refund in `amount_refunded` and resets it if the
-  refund fails. So PaySentinel does not trust that number: when it disagrees, the reconciler fetches
-  `/v1/payments/{id}/refunds`, counts only processed refunds, and re-checks a payment until none of
-  its refunds is pending.
 
 ## Quickstart (local)
 
