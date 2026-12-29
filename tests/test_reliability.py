@@ -477,6 +477,35 @@ def test_a_pending_automatic_refund_does_not_look_like_a_capture() -> None:
     assert settled_view(item, [{**refund, "status": "processed"}])["status"] == "refunded"
 
 
+def test_a_failed_page_keeps_the_repairs_from_earlier_pages(db) -> None:
+    items = [{"id": f"page{i}", "amount": 5000, "status": "captured"} for i in range(3)]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/refunds":
+            return httpx.Response(200, json={"items": []})
+        skip = int(request.url.params["skip"])
+        if skip:
+            return httpx.Response(502)
+        return httpx.Response(200, json={"items": items[:2]})
+
+    stats = reconcile_against(handler, page_size=2)
+    assert (stats["repaired_missing"], stats["list_failures"]) == (2, 1)
+
+
+def test_an_unfinished_payment_is_not_fetched_again_on_every_pass(db) -> None:
+    add_event(db, "slow", "payment.authorized")
+    run(drain)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path in ("/v1/payments", "/v1/refunds"):
+            return httpx.Response(200, json={"items": []})
+        return httpx.Response(200, json={"id": "slow", "amount": 5000, "status": "authorized"})
+
+    options = {"recheck_seconds": 3600, "recheck_every_seconds": 600}
+    assert reconcile_against(handler, **options)["rechecked"] == 1
+    assert reconcile_against(handler, **options)["rechecked"] == 0
+
+
 def test_update_created_while_an_earlier_one_waits_is_deferred_too(db) -> None:
     add_event(db, "p7", "payment.authorized")
     run(drain)

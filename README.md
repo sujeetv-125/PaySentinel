@@ -42,8 +42,9 @@ flowchart LR
    payment are sent in order. Retries back off up to 1 hour and give up about 24 hours after the
    first attempt. While one version waits to be retried, later versions wait with it.
 4. **Reconcile**: compare recent payments, recent refunds, unfinished payments and payments with a
-   pending refund with the gateway API. Only processed refunds are counted. Repairs are synthetic
-   events, so they follow steps 2 and 3 like any webhook.
+   pending refund with the gateway API, repairing each page as it arrives. Most passes read the last
+   15 minutes; a full 24-hour sweep runs at start-up and then hourly. Only processed refunds are
+   counted. Repairs are synthetic events, so they follow steps 2 and 3 like any webhook.
 
 ## Payment states
 
@@ -92,9 +93,10 @@ Delivery is at-least-once with an idempotency key, not exactly-once.
 - One PostgreSQL instance: no replication or failover.
 - After a delivery is dead-lettered, later versions are sent without it. Replaying it later is safe
   only for a merchant that follows rule 3 of the merchant contract.
-- The reconciler lists payments and refunds from the last 24 hours and re-checks unfinished payments
-  from the last 5 days. A refund webhook lost on an older payment is only noticed while the refund is
-  in that 24-hour list, unless the reconciler had already seen it pending.
+- The reconciler sweeps the last 24 hours once an hour, so a lost webhook on a payment older than
+  15 minutes can take up to an hour to repair. A refund webhook lost on a payment older than 24 hours
+  is only noticed while the refund is in that 24-hour list, unless it was already seen pending.
+- Unfinished payments from the last 5 days are fetched one by one, 50 per pass at most.
 - Seen in Test Mode: Razorpay counts a `pending` refund in `amount_refunded` and resets it if the
   refund fails. So PaySentinel does not trust that number: when it disagrees, the reconciler fetches
   `/v1/payments/{id}/refunds`, counts only processed refunds, and re-checks a payment until none of

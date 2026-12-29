@@ -36,6 +36,12 @@ class Settings(BaseSettings):
     # Unfinished payments this recent are re-checked one by one (late authorization).
     RECONCILE_RECHECK_SECONDS: int = 432000
     RECONCILE_RECHECK_LIMIT: int = 50
+    # One payment is fetched again at most this often.
+    RECONCILE_RECHECK_EVERY_SECONDS: int = 600
+    # Most passes list only this recent window. A full pass over the lookback
+    # runs at start-up and then once per sweep interval.
+    RECONCILE_RECENT_SECONDS: int = 900
+    RECONCILE_SWEEP_INTERVAL: float = 3600.0
     RAZORPAY_KEY_ID: str = ""
     RAZORPAY_KEY_SECRET: str = ""
     METRICS_PORT: int = 0  # workers only; 0 = off
