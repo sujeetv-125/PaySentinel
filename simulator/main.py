@@ -1,6 +1,8 @@
 import asyncio
-from collections import deque
+from collections import defaultdict, deque
+from collections.abc import Callable
 from dataclasses import dataclass
+import functools
 import hashlib
 import hmac
 import json
@@ -19,6 +21,7 @@ EVENT_STATUS = {
     "payment.captured": "captured",
     "payment.failed": "failed",
     "refund.processed": "refunded",
+    "refund.failed": "captured",
 }
 
 
@@ -48,6 +51,9 @@ class RunRequest(BaseModel):
     # Off by default, so older seeded runs generate the same payments.
     partial_refund_rate: float = Field(default=0.0, ge=0.0, le=1.0)
     late_auth_rate: float = Field(default=0.0, ge=0.0, le=1.0)
+    # Captured payments whose refund stays pending for a while and then fails.
+    failed_refund_rate: float = Field(default=0.0, ge=0.0, le=1.0)
+    refund_pending_ms: int = Field(default=0, ge=0)
     seed: int | None = None
 
 
@@ -61,6 +67,8 @@ class _EventSpec:
     duplicate: bool
     delay: float
     dup_delay: float
+    # Changes the gateway's own records when the event happens, webhook or not.
+    settle: Callable[[], None] | None = None
 
 
 class _RateLimitExceeded(Exception):
@@ -170,12 +178,16 @@ async def _deliver_event(
 ) -> None:
     global in_flight
     try:
+        if spec.settle is not None:
+            await asyncio.sleep(spec.delay)
+            spec.settle()
         if spec.dropped:
             stats["events_dropped"] += 1
             payments[spec.payment_id]["lost_events"].append(spec.event_type)
             return
 
-        await asyncio.sleep(spec.delay)
+        if spec.settle is None:
+            await asyncio.sleep(spec.delay)
         assert client is not None
         for attempt in range(cfg.max_retries + 1):
             if await _post_once(client, sem, cfg.target_url, spec.raw, spec.headers):
@@ -206,6 +218,11 @@ async def _deliver_duplicate(
             stats["delivery_failed_attempts"] += 1
     finally:
         in_flight -= 1
+
+
+def _fail_refund(payment_id: str, refund_id: str) -> None:
+    refunds[refund_id]["status"] = "failed"
+    payments[payment_id]["amount_refunded"] = 0
 
 
 async def _run_batch(
@@ -299,13 +316,32 @@ async def run_simulation(body: RunRequest):
                 events.insert(0, "payment.failed")
             events += ["refund.processed"] * len(refund_amounts)
 
+        failing = None
+        if (
+            body.failed_refund_rate
+            and status == "captured"
+            and not refund_amounts
+            and rng.random() < body.failed_refund_rate
+        ):
+            failing = {
+                "id": f"rfnd_{payment_id[4:]}_f",
+                "entity": "refund",
+                "amount": amount // 5,
+                "currency": "INR",
+                "payment_id": payment_id,
+                "status": "pending",
+                "created_at": now,
+            }
+            events.append("refund.failed")
+
         payments[payment_id] = {
             "id": payment_id,
             "order_id": order_id,
             "amount": amount,
             "currency": "INR",
             "status": status,
-            "amount_refunded": sum(refund_amounts),
+            # Like Razorpay, this counts a refund that is still pending.
+            "amount_refunded": failing["amount"] if failing else sum(refund_amounts),
             "created_at": now,
             "events": list(events),
             "lost_events": [],
@@ -323,6 +359,8 @@ async def run_simulation(body: RunRequest):
             }
             refunds[refund["id"]] = refund
             payment_refunds.append(refund)
+        if failing:
+            refunds[failing["id"]] = failing
         refunded_so_far = 0
 
         for event_type in events:
@@ -339,6 +377,12 @@ async def run_simulation(body: RunRequest):
                 refunded_so_far += refund["amount"]
                 # Razorpay keeps a partially refunded payment "captured".
                 entity_status = "refunded" if refunded_so_far >= amount else "captured"
+            settle = None
+            if event_type == "refund.failed":
+                refund = {**failing, "status": "failed"}
+                delay += body.refund_pending_ms / 1000
+                dup_delay += delay
+                settle = functools.partial(_fail_refund, payment_id, failing["id"])
             payload = {
                 "entity": "event",
                 "account_id": "acc_sim",
@@ -387,6 +431,7 @@ async def run_simulation(body: RunRequest):
                     duplicate=duplicate,
                     delay=delay,
                     dup_delay=dup_delay,
+                    settle=settle,
                 )
             )
 
@@ -408,15 +453,20 @@ async def get_stats():
 
 @app.get("/sim/truth")
 async def get_truth():
+    # What really happened: only processed refunds moved money.
+    processed: dict[str, int] = defaultdict(int)
+    for refund in refunds.values():
+        if refund["status"] == "processed":
+            processed[refund["payment_id"]] += refund["amount"]
     return {
         payment_id: {
             "status": payment["status"],
             "order_id": payment["order_id"],
             "amount": payment["amount"],
-            "amount_refunded": payment["amount_refunded"],
+            "amount_refunded": processed.get(payment_id, 0),
             "expected_state": (
                 "partially_refunded"
-                if payment["status"] == "captured" and payment["amount_refunded"]
+                if payment["status"] == "captured" and processed.get(payment_id)
                 else payment["status"]
             ),
             "events": list(payment["events"]),
@@ -498,3 +548,16 @@ async def get_payment(payment_id: str):
             },
         )
     return _format_payment(payment)
+
+
+@app.get("/v1/payments/{payment_id}/refunds", dependencies=[Depends(_enforce_rate_limit)])
+async def list_payment_refunds(
+    payment_id: str,
+    count: int = Query(default=10, ge=0, le=100),
+    skip: int = Query(default=0, ge=0),
+):
+    items = sorted(
+        (refund for refund in refunds.values() if refund["payment_id"] == payment_id),
+        key=lambda r: (r["created_at"], r["id"]),
+    )[skip : skip + count]
+    return {"entity": "collection", "count": len(items), "items": items}

@@ -13,6 +13,7 @@ from app import db
 from app.config import get_settings
 from app.jsonsafe import storable
 from app.metrics import WEBHOOK_DURATION_SECONDS, WEBHOOK_REQUESTS_TOTAL
+from app.privacy import without_customer_details
 
 router = APIRouter()
 log = logging.getLogger("paysentinel.webhooks")
@@ -53,7 +54,8 @@ async def razorpay_webhook(request: Request):
             return JSONResponse(status_code=400, content={"error": "invalid_json"})
         if not isinstance(body, dict):
             return JSONResponse(status_code=400, content={"error": "invalid_json"})
-        body = storable(body)  # the signature was checked on the original bytes
+        # The signature was checked on the original bytes.
+        body = without_customer_details(storable(body))
 
         event_type = body.get("event")
         if not isinstance(event_type, str) or not event_type:

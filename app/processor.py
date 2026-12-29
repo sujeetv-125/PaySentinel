@@ -38,6 +38,12 @@ def _extract_metadata(entity: dict) -> tuple[str | None, int | None, str | None]
     )
 
 
+def _is_refund_record(refund: dict) -> bool:
+    """Whether the event carries a refund that can be stored and counted."""
+    amount = refund.get("amount")
+    return isinstance(refund.get("id"), str) and type(amount) is int and amount > 0
+
+
 async def _store_refund(
     conn: psycopg.AsyncConnection, gateway: str, payment_id: str, refund: dict, status: str
 ) -> bool:
@@ -45,9 +51,9 @@ async def _store_refund(
 
     Returns True if this call added the refund or marked it failed.
     """
-    refund_id, amount = refund.get("id"), refund.get("amount")
-    if not (isinstance(refund_id, str) and type(amount) is int and amount > 0):
+    if not _is_refund_record(refund):
         return False
+    refund_id, amount = refund["id"], refund["amount"]
     cursor = await conn.execute(
         """
         INSERT INTO refunds (gateway, gateway_refund_id, gateway_payment_id, amount_paise, status)
@@ -130,7 +136,12 @@ async def _apply(
         outcome = "applied" if changed else "ignored_stale"
     else:
         if event_type in REFUND_EVENTS:
-            total, partial = refund_progress(entity, amount_paise, processed, refunded)
+            # When the event carries the refund itself, count refunds: the snapshot's
+            # amount_refunded also includes refunds that are still pending.
+            counted = _is_refund_record(refund) and amount_paise is not None
+            total, partial = refund_progress(
+                {} if counted else entity, amount_paise, processed, refunded
+            )
         result = apply_event(state, event_type, partial=partial)
         new_state = result.new_state
         # A further partial refund keeps the state but the merchant still needs to hear of it.

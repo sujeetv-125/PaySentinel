@@ -320,6 +320,16 @@
       word-break: break-word;
     }
     body.demo .row-replay { display: none; }
+
+    .demo-proof {
+      grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+      border-top: 1px solid var(--border);
+      padding-top: 12px;
+    }
+
+    .demo-proof[hidden] { display: none; }
+
+    .metric-value.all-match { color: var(--ok-text); }
   </style>
 </head>
 <body>
@@ -334,8 +344,22 @@
         <h2 id="demo-heading">Try to break it</h2>
         <button id="demo-btn" type="button" class="primary">Inject failures</button>
       </div>
-      <p class="action-msg">Sends 30 simulated payments with dropped, duplicated and late webhooks to a merchant that fails at random. Watch the counters recover.</p>
+      <p class="action-msg">Sends 30 simulated payments with dropped, duplicated and late webhooks to a merchant that fails at random. Watch PaySentinel catch up with the gateway.</p>
       <p id="demo-message" class="action-msg" role="status" hidden></p>
+      <div id="demo-proof" class="metrics-list demo-proof" hidden>
+        <div>
+          <div class="metric-label">Payments matching the gateway</div>
+          <div class="metric-value" id="demo-matching">-</div>
+        </div>
+        <div>
+          <div class="metric-label">Webhooks that never arrived</div>
+          <div class="metric-value" id="demo-lost">-</div>
+        </div>
+        <div>
+          <div class="metric-label">Webhooks sent twice</div>
+          <div class="metric-value" id="demo-duplicated">-</div>
+        </div>
+      </div>
     </section>
 
     <div id="status-banner" class="banner" role="status" aria-live="polite">
@@ -477,6 +501,11 @@
       var demoSectionEl = document.getElementById("demo-section");
       var demoBtn = document.getElementById("demo-btn");
       var demoMessageEl = document.getElementById("demo-message");
+      var demoProofEl = document.getElementById("demo-proof");
+      var demoMatchingEl = document.getElementById("demo-matching");
+      var demoLostEl = document.getElementById("demo-lost");
+      var demoDuplicatedEl = document.getElementById("demo-duplicated");
+      var demoMode = false;
       var paymentsStatesEl = document.getElementById("payments-states");
       var replayAllBtn = document.getElementById("replay-all-btn");
       var dlqMessageEl = document.getElementById("dlq-message");
@@ -564,6 +593,7 @@
         var pending = Number(data.outbox.pending || 0);
         var dead = Number(data.outbox.dead || 0);
         var deadEvents = Number(data.events.dead || 0);
+        demoMode = data.demo_mode === true;
         demoSectionEl.hidden = data.demo_mode !== true;
         document.body.classList.toggle("demo", data.demo_mode === true);
         replayAllBtn.hidden = data.demo_mode === true;
@@ -744,13 +774,34 @@
         }
       }
 
+      async function fetchDemoStatus() {
+        if (!demoMode) {
+          return;
+        }
+        try {
+          var res = await fetch("/demo/status", { cache: "no-store" });
+          if (!res.ok) {
+            demoProofEl.hidden = true;
+            return;
+          }
+          var data = await res.json();
+          demoProofEl.hidden = data.payments === 0;
+          demoMatchingEl.textContent = data.matching + " of " + data.payments;
+          demoMatchingEl.className = data.matching === data.payments ? "metric-value all-match" : "metric-value";
+          demoLostEl.textContent = data.webhooks_lost + " of " + data.webhooks;
+          demoDuplicatedEl.textContent = String(data.webhooks_duplicated);
+        } catch (_err) {
+          demoProofEl.hidden = true;
+        }
+      }
+
       async function poll() {
         if (pollInFlight) {
           return;
         }
         pollInFlight = true;
         try {
-          await Promise.all([fetchSummary(), fetchDeadOutbox(), fetchRepairs()]);
+          await Promise.all([fetchSummary().then(fetchDemoStatus), fetchDeadOutbox(), fetchRepairs()]);
         } finally {
           pollInFlight = false;
         }

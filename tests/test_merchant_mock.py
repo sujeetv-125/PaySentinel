@@ -154,7 +154,7 @@ def test_unsigned_header_cannot_replay_a_delivery() -> None:
     assert client.get("/received").json()["fulfilments"]["pay_7"] == 1
 
 
-def _send(key: str, payment_id: str, from_state: str, to_state: str, **extra: str) -> None:
+def _send(key: str, payment_id: str, from_state: str, to_state: str, **extra: object) -> None:
     body = json.dumps({"idempotency_key": key, "gateway_payment_id": payment_id,
                        "from_state": from_state, "to_state": to_state, **extra}).encode()
     assert client.post("/events", content=body, headers=_signed_headers(key, body)).status_code == 200
@@ -171,3 +171,21 @@ def test_a_correction_fulfils_an_order_that_never_was() -> None:
     _send("k4", "pay_9", "authorized", "refunded")
     _send("k5", "pay_9", "refunded", "captured", reason="refund_failed")
     assert client.get("/received").json()["fulfilments"]["pay_9"] == 1
+
+
+def _fulfilled(payment_id: str) -> int:
+    return client.get("/received").json()["fulfilments"].get(payment_id, 0)
+
+
+def test_a_replayed_old_update_does_not_ship_a_refunded_order() -> None:
+    # Version 1 ("captured") was dead-lettered, version 2 delivered, then 1 replayed.
+    _send("k7", "pay_10", "captured", "refunded", version=2)
+    _send("k6", "pay_10", "authorized", "captured", version=1)
+    assert _fulfilled("pay_10") == 0
+
+
+def test_a_partial_refund_ships_an_order_whose_capture_update_never_came() -> None:
+    _send("k9", "pay_11", "captured", "partially_refunded", version=2)
+    assert _fulfilled("pay_11") == 1
+    _send("k8", "pay_11", "authorized", "captured", version=1)  # replayed later
+    assert _fulfilled("pay_11") == 1

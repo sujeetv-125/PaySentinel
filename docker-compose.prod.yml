@@ -3,9 +3,17 @@
 #   docker compose -f docker-compose.prod.yml up -d --build
 name: paysentinel-prod
 
+# Docker keeps container logs forever unless told otherwise.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 x-app: &app
   build: .
   restart: unless-stopped
+  logging: *logging
   env_file: .env
   depends_on:
     db:
@@ -21,6 +29,7 @@ services:
   db:
     image: postgres:16
     restart: unless-stopped
+    logging: *logging
     environment:
       POSTGRES_USER: paysentinel
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
@@ -60,6 +69,7 @@ services:
   caddy:
     image: caddy:2
     restart: unless-stopped
+    logging: *logging
     ports:
       - "80:80"
       - "443:443"

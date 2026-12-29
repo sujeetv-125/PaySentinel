@@ -8,6 +8,7 @@ import httpx
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 
+from app import db
 from app.config import get_settings
 
 router = APIRouter()
@@ -21,6 +22,45 @@ SIM_FAULTS = {
 }
 MERCHANT_FAULTS = {"fail_rate": 0.2, "ack_loss_rate": 0.2}
 RUN = {"payments": 30, "refund_rate": 0.15, "partial_refund_rate": 0.2, "late_auth_rate": 0.1}
+
+
+def make_client() -> httpx.AsyncClient:
+    return httpx.AsyncClient(timeout=5.0)
+
+
+@router.get("/demo/status")
+async def demo_status():
+    """What the last run did to the webhooks, and how much PaySentinel has right."""
+    settings = get_settings()
+    if not settings.DEMO_MODE:
+        return JSONResponse(status_code=404, content={"error": "not_found"})
+    sim = settings.DEMO_SIMULATOR_URL
+    try:
+        async with make_client() as client:
+            stats = (await client.get(f"{sim}/sim/stats")).raise_for_status().json()
+            truth = (await client.get(f"{sim}/sim/truth")).raise_for_status().json()
+    except (httpx.HTTPError, ValueError):
+        return JSONResponse(status_code=502, content={"error": "demo_unavailable"})
+
+    async with db.pool.connection() as conn:
+        cursor = await conn.execute(
+            """
+            SELECT gateway_payment_id, state, refunded_paise FROM payments
+            WHERE gateway = 'razorpay' AND gateway_payment_id = ANY(%s)
+            """,
+            (list(truth),),
+        )
+        ours = {row[0]: (row[1], row[2]) for row in await cursor.fetchall()}
+    return {
+        "payments": len(truth),
+        "matching": sum(
+            ours.get(payment_id) == (info["expected_state"], info["amount_refunded"])
+            for payment_id, info in truth.items()
+        ),
+        "webhooks": stats["events_generated"],
+        "webhooks_lost": stats["events_dropped"] + stats["events_gave_up"],
+        "webhooks_duplicated": stats["events_duplicated"],
+    }
 
 
 @router.post("/demo/run")

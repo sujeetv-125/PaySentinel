@@ -33,16 +33,19 @@ flowchart LR
     R -->|synthetic events| DB
 ```
 
-1. **Ingest** (`POST /webhooks/razorpay`): verify the HMAC signature on the raw body, insert with
-   `ON CONFLICT DO NOTHING`, return 200 only after the commit.
+1. **Ingest** (`POST /webhooks/razorpay`): verify the HMAC signature on the raw body, drop customer
+   details (email, phone, VPA, card, notes), insert with `ON CONFLICT DO NOTHING`, return 200 only
+   after the commit.
 2. **Process**: claim one event with `FOR UPDATE SKIP LOCKED`, lock the payment, apply the state
    machine, write transition and outbox rows in the same transaction. A failing event is retried with
    backoff and set aside after 8 attempts, so it cannot block the queue.
 3. **Deliver**: lease an outbox row, POST it with no transaction open, then mark it. Versions of one
    payment are sent in order. Retries back off up to 1 hour and give up about 24 hours after the
    first attempt. While one version waits to be retried, later versions wait with it.
-4. **Reconcile**: compare recent payments, recent refunds and unfinished payments with the gateway
-   API. Repairs are synthetic events, so they follow steps 2 and 3 like any webhook.
+4. **Reconcile**: compare recent payments, recent refunds, unfinished payments and payments with a
+   pending refund with the gateway API, repairing each page as it arrives. Most passes read the last
+   15 minutes; a full 24-hour sweep runs at start-up and then hourly. Only processed refunds are
+   counted. Repairs are synthetic events, so they follow steps 2 and 3 like any webhook.
 
 ## Payment states
 
@@ -55,8 +58,9 @@ Refunds are tracked by refund ID and amount. A merchant may receive `partially_r
 always means the money was captured.
 
 The one exception is a failed refund. The payment steps back to what its processed refunds add up to,
-and the merchant gets an update with `"reason": "refund_failed"`, to be treated as a correction and
-not as a new sale. A failed refund stays failed, so arrival order still does not matter.
+and the merchant gets an update with `"reason": "refund_failed"`. It is a correction, not a new sale,
+which the merchant contract below already handles. A failed refund stays failed, so arrival order
+still does not matter.
 
 ## Guarantees
 
@@ -71,33 +75,55 @@ Delivery is at-least-once with an idempotency key, not exactly-once.
 | One bad event does not stop the queue | retry, then dead-letter | tests |
 | A worker crash loses nothing | one transaction for processing, leases for delivery | chaos with `kill -9` |
 | Missed webhooks are repaired | reconciler | chaos with drops and an outage |
+| No refund is reported that the gateway did not process | only processed refunds are counted | tests, chaos I7 |
 
-A merchant must verify `X-PaySentinel-Signature` (HMAC-SHA256 of `"{timestamp}.{body}"`) and
-deduplicate on `idempotency_key` **inside the signed body**. See `merchant_mock/main.py`.
+## Merchant contract
+
+1. Verify `X-PaySentinel-Signature` (HMAC-SHA256 of `"{timestamp}.{body}"`).
+2. Deduplicate on `idempotency_key` **inside the signed body**.
+3. Ignore a notification whose `version` is not newer than the last one you applied for that payment.
+4. Act on `to_state`, not on the change: ship once, when it is `captured` or `partially_refunded`.
+
+`merchant_mock/main.py` follows these rules.
+
+## Design decisions
+
+- **PostgreSQL is the queue.** The state change and the outgoing message commit in one transaction (a
+  transactional outbox), so there is no broker that can disagree with the database. The price is
+  polling, and one database bounds throughput.
+- **Events are claimed with `FOR UPDATE SKIP LOCKED`.** That locks the event, not the payment, so an
+  advisory lock per payment is taken before anything is read. The later `UPDATE` of the payment row
+  would serialise two workers too; the advisory lock keeps that true if the statements are reordered.
+- **Delivery uses leases, not open transactions.** A crash after sending means the merchant gets the
+  update again, which is why it deduplicates.
+- **Repairs are synthetic events.** They share the state machine, outbox and audit trail with
+  webhooks, and `events.source` records which was which.
+- **Refunded money comes from refunds, not totals.** Seen in Test Mode: Razorpay counts a `pending`
+  refund in `amount_refunded` and resets it if the refund fails. When that number disagrees, the
+  reconciler fetches `/v1/payments/{id}/refunds` and counts only processed ones.
+- **What gives out first:** the reconciler's API budget (`RECONCILE_MAX_RPS`), because unfinished
+  payments and pending refunds are fetched one at a time, then the single database. The production
+  file runs one worker; add more with `--scale worker=3`.
 
 ## Limits
 
-- Verified against Razorpay Test Mode (capture, failure, partial and full refunds, failed refund,
-  and reconciler repair; redacted payloads are replayed forwards and backwards in
-  `tests/test_real_payloads.py`), **not yet against live Razorpay**. Test Mode does not simulate
-  late authorization. Runbook: [docs/testmode.md](docs/testmode.md).
+- **Razorpay webhooks are not verified yet.** The reconciler has been run against the Razorpay Test
+  Mode API (capture, failure, partial and full refunds, failed refund), but every event in
+  `tests/fixtures/razorpay/` came from the reconciler, not from a webhook. Nothing has been run
+  against live Razorpay, and Test Mode does not simulate late authorization. Runbook:
+  [docs/testmode.md](docs/testmode.md).
 - One PostgreSQL instance: no replication or failover.
-- After a delivery is dead-lettered, later versions are sent without it. Consumers should ignore a
-  `version` older than one they already applied.
-- The reconciler lists payments and refunds from the last 24 hours and re-checks unfinished payments
-  from the last 5 days.
-- Verified in Test Mode: Razorpay counts a `pending` refund in `amount_refunded` (with
-  `refund_status=partial`) before it is processed, then resets `amount_refunded` to `0` if the
-  refund fails. Because of this, the reconciler can report a refund early if it polls while the
-  refund is `pending`; it is taken back when the failure arrives by webhook or shows up in the
-  24-hour refund list, and not otherwise.
-- After a failed refund, only processed refunds known by ID are counted, so another refund whose
-  webhook was lost is recovered only from the 24-hour refund list.
+- After a delivery is dead-lettered, later versions are sent without it. Replaying it later is safe
+  only for a merchant that follows rule 3 of the merchant contract.
+- The reconciler sweeps the last 24 hours once an hour, so a lost webhook on a payment older than
+  15 minutes can take up to an hour to repair. A refund webhook lost on a payment older than 24 hours
+  is only noticed while the refund is in that 24-hour list, unless it was already seen pending.
+- Unfinished payments from the last 5 days are fetched one by one, 50 per pass at most.
 
 ## Quickstart (local)
 
 ```bash
-git clone [https://github.com/sujeetv-125/PaySentinel.git](https://github.com/sujeetv-125/PaySentinel.git)
+git clone https://github.com/sujeetv-125/PaySentinel.git
 cd PaySentinel
 docker compose up --build -d
 curl localhost:8000/health
@@ -119,7 +145,8 @@ outside Docker, copy `.env.example` to `.env` or export `APP_ENV=development`.
 ```bash
 docker compose up -d db
 python -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
+pip install -r requirements-dev.txt
+ruff check .
 pytest
 ```
 
@@ -138,7 +165,7 @@ docker compose -f docker-compose.prod.yml up -d --build
 
 Only Caddy is published, with automatic HTTPS. Unless `APP_ENV=development`, the app refuses to
 start with the development secrets or without an admin password. Everything except
-`/webhooks/razorpay` and `/health` needs the admin login. In the Razorpay
+`/webhooks/razorpay`, `/health` and `/health/pipeline` needs the admin login. In the Razorpay
 dashboard, set the webhook URL to `https://<DOMAIN>/webhooks/razorpay` with the same secret, and
 enable the `payment.authorized`, `payment.captured`, `payment.failed`, `refund.processed` and
 `refund.failed` events.
@@ -156,6 +183,8 @@ once a minute.
 | One payment's history | `GET /payments/{id}` |
 | Back up the database (cron) | `scripts/backup.sh` |
 | Remove old delivered rows | `docker compose -f docker-compose.prod.yml exec app python -m scripts.prune --days 90` |
+| Get told when something is stuck | Point an uptime monitor at `GET /health/pipeline` (503 on dead letters or a backlog) |
+| Clear the public demo's data (cron) | `docker compose -f docker-compose.prod.yml -f docker-compose.demo.yml exec -T app python -m scripts.reset_demo` |
 
 Monitoring (local): `docker compose --profile monitoring up -d prometheus grafana`, then
 http://localhost:3000 and http://localhost:9090. Alert rules are in `monitoring/alerts.yml`; add
@@ -170,11 +199,13 @@ python scripts/load_run.py --users 40 --rate-per-user 5 --duration 60
 
 Both **wipe the pipeline tables** and refuse non-local databases. The chaos run drops, duplicates and
 delays webhooks, rate-limits the gateway API, fails the merchant, kills workers with `SIGKILL`, takes
-the app down, and adds partial refunds and late authorizations. It then checks:
+the app down, and adds partial refunds, late authorizations and refunds that stay pending before they
+fail. It then checks:
 
 - I1 state matches the gateway, I2 no unprocessed events, I3 all deliveries completed
 - I4 the merchant received exactly the outbox keys, I5 no duplicate fulfilment
 - I6 the last update the merchant **received** matches the gateway
+- I7 the merchant was never told of a refund the gateway did not process
 
 The files in `reports/` were measured on an earlier version (commit `4b3011e`). Re-run both commands
 to regenerate them before quoting numbers.

@@ -51,3 +51,15 @@ async def health():
         status_code=503,
         content={"status": "degraded", "db": "down"},
     )
+
+
+@app.get("/health/pipeline")
+async def pipeline_health():
+    """For an uptime monitor: fails when work is stuck or has been given up on."""
+    try:
+        problems = await db.pipeline_problems()
+    except Exception:
+        problems = ["database"]
+    if problems:
+        return JSONResponse(status_code=503, content={"status": "degraded", "problems": problems})
+    return {"status": "ok"}

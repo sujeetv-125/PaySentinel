@@ -1,4 +1,4 @@
-"""HTTP Basic login for everything except the webhook and health check.
+"""HTTP Basic login for everything except the webhook and health checks.
 
 Off while ADMIN_PASSWORD is empty (development); production refuses to start
 without one. In DEMO_MODE the read-only dashboard and the demo button are public.
@@ -14,8 +14,10 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.config import Settings, get_settings
 
-ALWAYS_PUBLIC = frozenset({"/health", "/webhooks/razorpay"})
-DEMO_PUBLIC_GET = frozenset({"/dashboard", "/dashboard/summary", "/outbox", "/repairs"})
+ALWAYS_PUBLIC = frozenset({"/health", "/health/pipeline", "/webhooks/razorpay"})
+DEMO_PUBLIC_GET = frozenset(
+    {"/dashboard", "/dashboard/summary", "/demo/status", "/outbox", "/repairs"}
+)
 
 
 def _is_public(method: str, path: str, settings: Settings) -> bool:

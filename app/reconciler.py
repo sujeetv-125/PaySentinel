@@ -3,7 +3,9 @@
 Payments are never edited here. A repair is a synthetic event, so it goes
 through the same state machine, lock, audit history and outbox as a webhook.
 Each pass looks at three things: recently created payments, recent refunds
-(which may belong to old payments) and unfinished payments, one by one.
+(which may belong to old payments), and unfinished payments or payments with a
+pending refund, one by one. Only processed refunds are counted, because a
+pending one can still fail.
 """
 
 import argparse
@@ -11,6 +13,8 @@ import asyncio
 import logging
 import signal
 import time
+from collections import defaultdict
+from collections.abc import Sequence
 from urllib.parse import quote
 
 import httpx
@@ -22,6 +26,7 @@ from app import db
 from app.config import get_settings
 from app.jsonsafe import storable
 from app.migrate import run_migrations
+from app.privacy import without_customer_details
 from app.state_machine import apply_event
 from app.telemetry import setup_logging
 
@@ -33,6 +38,7 @@ STATUS_TO_EVENT = {
     "failed": "payment.failed",
     "refunded": "refund.processed",
 }
+REFUND_STATUSES = ("pending", "processed", "failed")
 
 
 class GatewayRateLimited(Exception):
@@ -69,18 +75,24 @@ class Gateway:
             log.warning("rate limited, sleeping %ss", delay)
             await asyncio.sleep(delay)
 
-    async def list(self, resource: str, *, from_ts: int, to_ts: int, page_size: int) -> list[dict]:
-        items: list[dict] = []
+    async def pages(self, resource: str, *, from_ts: int, to_ts: int, page_size: int):
+        """Yield a list endpoint one page at a time."""
+        skip = 0
         while True:
             response = await self.get(
                 f"/v1/{resource}",
-                {"from": from_ts, "to": to_ts, "count": page_size, "skip": len(items)},
+                {"from": from_ts, "to": to_ts, "count": page_size, "skip": skip},
             )
             response.raise_for_status()
             page = storable(response.json()["items"])
-            items.extend(page)
+            yield page
             if len(page) < page_size:
-                return items
+                return
+            skip += len(page)
+
+    async def list(self, resource: str, *, from_ts: int, to_ts: int, page_size: int) -> list[dict]:
+        pages = self.pages(resource, from_ts=from_ts, to_ts=to_ts, page_size=page_size)
+        return [item async for page in pages for item in page]
 
     async def payment(self, payment_id: str) -> dict | None:
         response = await self.get(f"/v1/payments/{quote(payment_id, safe='')}")
@@ -88,6 +100,18 @@ class Gateway:
             return None
         response.raise_for_status()
         return storable(response.json())
+
+    async def refunds_of(self, payment_id: str) -> Sequence | None:
+        """Every refund of one payment, or None if they could not be fetched."""
+        try:
+            response = await self.get(
+                f"/v1/payments/{quote(payment_id, safe='')}/refunds", {"count": 100}
+            )
+            response.raise_for_status()
+            return storable(response.json()["items"])
+        except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+            log.warning("could not fetch refunds of %s: %s: %s", payment_id, type(exc).__name__, exc)
+            return None
 
 
 async def fetch_gateway_payments(
@@ -113,6 +137,30 @@ def gateway_state(item: dict) -> str | None:
     if status == "captured" and (item.get("amount_refunded") or 0) > 0:
         return "partially_refunded"
     return status if status in STATUS_TO_EVENT else None
+
+
+def settled_view(item: dict, refunds: list[dict]) -> dict:
+    """The payment as its processed refunds describe it.
+
+    Razorpay counts a pending refund in amount_refunded and takes it back if the
+    refund fails, so only processed refunds are money that has left.
+    """
+    processed = sum(r["amount"] for r in refunds if r["status"] == "processed")
+    amount, status = item.get("amount"), item.get("status")
+    full = type(amount) is int and processed >= amount
+    if status in ("captured", "refunded"):
+        if full:
+            status = "refunded"
+        elif item.get("captured") is False:
+            status = "authorized"  # an automatic refund of a payment never captured
+        else:
+            status = "captured"
+    return {
+        **item,
+        "status": status,
+        "amount_refunded": processed,
+        "refund_status": "full" if full else "partial" if processed else None,
+    }
 
 
 async def _local_view(
@@ -191,7 +239,9 @@ async def _repair(
     entities = {"payment": {"entity": item}}
     if refund:
         entities["refund"] = {"entity": refund}
-    payload = {"entity": "event", "event": event_type, "synthetic": True, "payload": entities}
+    payload = without_customer_details(
+        {"entity": "event", "event": event_type, "synthetic": True, "payload": entities}
+    )
     kind = "stale" if local else "missing"
 
     async with pool.connection() as conn:
@@ -223,25 +273,6 @@ async def _repair(
     stats[f"repaired_{kind}"] += 1
 
 
-async def _repair_safely(
-    pool: AsyncConnectionPool,
-    gateway: str,
-    item: dict,
-    local: tuple[str, int] | None,
-    stats: dict[str, int],
-    refund: dict | None = None,
-) -> None:
-    """Repair one payment. A record that cannot be handled must not end the pass."""
-    try:
-        await _repair(pool, gateway, item, local, stats, refund=refund)
-    except psycopg.OperationalError:
-        raise  # the database is unavailable, so fail the whole pass and retry later
-    except Exception:
-        stats["errors"] += 1
-        payment_id = item.get("id") if isinstance(item, dict) else item
-        log.exception("could not repair payment %r", payment_id)
-
-
 def _with_ids(records: list, *keys: str) -> list[dict]:
     """The records that carry every id in `keys`. The rest cannot be acted on."""
     return [
@@ -254,6 +285,107 @@ def _is_news(refund: dict, recorded: dict[str, str]) -> bool:
     """Not recorded yet, or recorded as processed and failed since."""
     was = recorded.get(refund["id"])
     return was is None or (refund["status"] == "failed" and was != "failed")
+
+
+def _refund_records(records: Sequence) -> list[dict]:
+    """The refunds that can be counted: an id, a positive amount and a known status."""
+    return [
+        record for record in _with_ids(records, "id")
+        if type(record.get("amount")) is int and record["amount"] > 0
+        and record.get("status") in REFUND_STATUSES
+    ]
+
+
+async def _recorded_refunds(
+    pool: AsyncConnectionPool, gateway: str, refund_ids: list[str]
+) -> dict[str, str]:
+    """Return {refund_id: status} for the refunds already stored."""
+    async with pool.connection() as conn:
+        cursor = await conn.execute(
+            """
+            SELECT gateway_refund_id, status FROM refunds
+            WHERE gateway = %s AND gateway_refund_id = ANY(%s)
+            """,
+            (gateway, refund_ids),
+        )
+        return dict(await cursor.fetchall())
+
+
+async def _set_refund_pending(
+    pool: AsyncConnectionPool, gateway: str, payment_id: str, pending: bool
+) -> None:
+    async with pool.connection() as conn:
+        await conn.execute(
+            """
+            UPDATE payments SET refund_pending = %s
+            WHERE gateway = %s AND gateway_payment_id = %s AND refund_pending <> %s
+            """,
+            (pending, gateway, payment_id, pending),
+        )
+
+
+async def _reconcile_payment(
+    pool: AsyncConnectionPool,
+    api: Gateway,
+    gateway: str,
+    item: dict,
+    local: tuple[str, int] | None,
+    stats: dict[str, int],
+    listed_refunds: Sequence[dict] = (),
+    look_up_refunds: bool = False,
+) -> None:
+    """Repair one payment, counting only refunds that have been processed.
+
+    Its refunds are fetched only when amount_refunded disagrees with ours, the
+    refund list names it, or one of its refunds was pending last time.
+    """
+    state, refunded = local or ("created", 0)
+    reported = item.get("amount_refunded") or 0
+    if type(reported) is not int:
+        raise TypeError(f"amount_refunded is not a number: {reported!r}")
+    disagrees = reported != refunded or (item.get("status") == "refunded" and state != "refunded")
+    if not (disagrees or listed_refunds or look_up_refunds):
+        await _repair(pool, gateway, item, local, stats)
+        return
+
+    payment_id = item["id"]
+    fetched = await api.refunds_of(payment_id)
+    known = {r["id"]: r for r in _refund_records(listed_refunds)}
+    known.update({r["id"]: r for r in _refund_records(fetched or [])})
+    if fetched is not None:
+        pending = any(r["status"] == "pending" for r in known.values())
+        await _set_refund_pending(pool, gateway, payment_id, pending)
+
+    view = settled_view(item, list(known.values()))
+    recorded = await _recorded_refunds(pool, gateway, list(known))
+    news = [r for r in known.values() if r["status"] != "pending" and _is_news(r, recorded)]
+    for refund in news:
+        await _repair(pool, gateway, view, local, stats, refund=refund)
+    if not news:
+        await _repair(pool, gateway, view, local, stats)
+
+
+async def _reconcile_safely(
+    pool: AsyncConnectionPool,
+    api: Gateway,
+    gateway: str,
+    item: dict,
+    local: tuple[str, int] | None,
+    stats: dict[str, int],
+    listed_refunds: Sequence[dict] = (),
+    look_up_refunds: bool = False,
+) -> None:
+    """Repair one payment. A record that cannot be handled must not end the pass."""
+    try:
+        await _reconcile_payment(
+            pool, api, gateway, item, local, stats, listed_refunds, look_up_refunds
+        )
+    except (psycopg.OperationalError, GatewayRateLimited):
+        raise  # nothing else would work either, so fail the pass and retry later
+    except Exception:
+        stats["errors"] += 1
+        payment_id = item.get("id") if isinstance(item, dict) else item
+        log.exception("could not repair payment %r", payment_id)
 
 
 async def _check_payment(
@@ -289,90 +421,119 @@ async def reconcile_once(
     refunds: bool = True,
     recheck_seconds: int = 0,
     recheck_limit: int = 50,
+    recheck_every_seconds: int = 0,
 ) -> dict[str, int]:
     """Run one pass. The min_age_seconds grace avoids racing in-flight webhooks."""
     now = int(time.time())
     api = Gateway(client, base_url, max_rps)
     window = {"from_ts": now - lookback_seconds, "to_ts": now - min_age_seconds}
-    # Refunds are listed first, so the payments listed afterwards already include them.
-    all_refunds: list = []
-    if refunds:
-        try:
-            all_refunds = await api.list("refunds", page_size=page_size, **window)
-        except (httpx.HTTPError, ValueError) as exc:  # payments can still be repaired
-            log.warning("could not list refunds: %s: %s", type(exc).__name__, exc)
-    all_payments = await api.list("payments", page_size=page_size, **window)
-    items = _with_ids(all_payments, "id")
-    listed = {item["id"]: item for item in items}
-    usable_refunds = _with_ids(all_refunds, "id", "payment_id")
-    recent = [r for r in usable_refunds if r.get("status") in ("processed", "failed")]
     stats = dict.fromkeys(
         (
             "checked", "matched", "repaired_missing", "repaired_stale", "already_requested",
             "skipped_unprocessed", "skipped_ahead", "skipped_unknown_status", "rechecked", "errors",
+            "list_failures",
         ),
         0,
     )
-    stats["checked"] = len(all_payments)
-    unusable = len(all_payments) - len(items) + len(all_refunds) - len(usable_refunds)
+    # Refunds are listed first, so the payments listed afterwards already include them.
+    all_refunds: list = []
+    if refunds:
+        try:
+            async for page in api.pages("refunds", page_size=page_size, **window):
+                all_refunds.extend(page)
+        except (httpx.HTTPError, ValueError) as exc:  # payments can still be repaired
+            stats["list_failures"] += 1
+            log.warning("could not list refunds: %s: %s", type(exc).__name__, exc)
+    usable_refunds = _with_ids(all_refunds, "id", "payment_id")
+    unusable = len(all_refunds) - len(usable_refunds)
+
+    # Payments named by a refund that is new to us or still pending.
+    recorded = await _recorded_refunds(pool, gateway, [r["id"] for r in usable_refunds])
+    refunds_to_check: dict[str, list[dict]] = defaultdict(list)
+    for refund in usable_refunds:
+        status = refund.get("status")
+        if status == "pending" or (status in ("processed", "failed") and _is_news(refund, recorded)):
+            refunds_to_check[refund["payment_id"]].append(refund)
+
+    # Each page is repaired before the next is fetched, so a failure keeps the work done.
+    listed: dict[str, dict] = {}
+    handled: set[str] = set()
+    pages = api.pages("payments", page_size=page_size, **window)
+    while True:
+        try:
+            page = await anext(pages)
+        except StopAsyncIteration:
+            break
+        except (httpx.HTTPError, ValueError) as exc:  # refunds and re-checks can still run
+            stats["list_failures"] += 1
+            log.warning("could not list every payment: %s: %s", type(exc).__name__, exc)
+            break
+        items = _with_ids(page, "id")
+        stats["checked"] += len(page)
+        unusable += len(page) - len(items)
+        listed.update((item["id"], item) for item in items)
+        local, queued = await _local_view(pool, gateway, [item["id"] for item in items])
+        for item in items:
+            payment_id = item["id"]
+            if payment_id in queued:
+                stats["skipped_unprocessed"] += 1
+                continue
+            handled.add(payment_id)
+            await _reconcile_safely(
+                pool, api, gateway, item, local.get(payment_id), stats,
+                listed_refunds=refunds_to_check.get(payment_id, ()),
+            )
     if unusable:
         stats["errors"] += unusable
         log.warning("ignored %s gateway records that have no id", unusable)
 
-    for start in range(0, len(items), page_size):
-        chunk = items[start : start + page_size]
-        local, queued = await _local_view(pool, gateway, [item["id"] for item in chunk])
-        for item in chunk:
-            if item["id"] in queued:
-                stats["skipped_unprocessed"] += 1
-            else:
-                await _repair_safely(pool, gateway, item, local.get(item["id"]), stats)
-
-    if recent:
-        async with pool.connection() as conn:
-            cursor = await conn.execute(
-                """
-                SELECT gateway_refund_id, status FROM refunds
-                WHERE gateway = %s AND gateway_refund_id = ANY(%s)
-                """,
-                (gateway, [r["id"] for r in recent]),
+    for payment_id, its_refunds in refunds_to_check.items():
+        if payment_id in handled:
+            continue
+        item = listed.get(payment_id) or await _check_payment(pool, api, gateway, payment_id)
+        if item is None:
+            continue
+        local, queued = await _local_view(pool, gateway, [payment_id])
+        if payment_id not in queued:
+            handled.add(payment_id)
+            await _reconcile_safely(
+                pool, api, gateway, item, local.get(payment_id), stats, listed_refunds=its_refunds
             )
-            recorded = dict(await cursor.fetchall())
-        for refund in (r for r in recent if _is_news(r, recorded)):
-            payment_id = refund["payment_id"]
-            item = listed.get(payment_id) or await _check_payment(pool, api, gateway, payment_id)
-            if item is None:
-                continue
-            local, queued = await _local_view(pool, gateway, [payment_id])
-            if payment_id not in queued:
-                await _repair_safely(
-                    pool, gateway, item, local.get(payment_id), stats, refund=refund
-                )
 
     if recheck_seconds > 0:
         async with pool.connection() as conn:
             cursor = await conn.execute(
                 """
-                SELECT gateway_payment_id FROM payments
+                SELECT gateway_payment_id, refund_pending FROM payments
                 WHERE gateway = %s
-                  AND state IN ('created', 'failed', 'authorized')
-                  AND created_at > now() - make_interval(secs => %s)
-                  AND updated_at <= now() - make_interval(secs => %s)
                   AND NOT (gateway_payment_id = ANY(%s))
+                  AND (refund_pending OR (
+                        state IN ('created', 'failed', 'authorized')
+                        AND created_at > now() - make_interval(secs => %s)
+                        AND updated_at <= now() - make_interval(secs => %s)
+                  ))
+                  AND (last_checked_at IS NULL
+                       OR last_checked_at <= now() - make_interval(secs => %s))
                 ORDER BY last_checked_at NULLS FIRST, created_at
                 LIMIT %s
                 """,
-                (gateway, recheck_seconds, min_age_seconds, list(listed), recheck_limit),
+                (
+                    gateway, list(handled | set(listed)), recheck_seconds, min_age_seconds,
+                    recheck_every_seconds, recheck_limit,
+                ),
             )
-            unfinished = [row[0] for row in await cursor.fetchall()]
-        for payment_id in unfinished:
+            due = await cursor.fetchall()
+        for payment_id, refund_pending in due:
             item = await _check_payment(pool, api, gateway, payment_id)
             if item is None:
                 continue
             stats["rechecked"] += 1
             local, queued = await _local_view(pool, gateway, [payment_id])
             if payment_id not in queued:
-                await _repair_safely(pool, gateway, item, local.get(payment_id), stats)
+                await _reconcile_safely(
+                    pool, api, gateway, item, local.get(payment_id), stats,
+                    look_up_refunds=refund_pending,
+                )
 
     return stats
 
@@ -407,21 +568,30 @@ async def main() -> None:
         await run_migrations(db.pool)
         log.info("reconciler started")
         async with httpx.AsyncClient(timeout=10.0, auth=auth) as client:
+            next_sweep = 0.0
             while not stop.is_set():
+                sweep = time.monotonic() >= next_sweep
+                lookback = settings.RECONCILE_LOOKBACK_SECONDS
+                if not sweep:
+                    lookback = min(lookback, settings.RECONCILE_RECENT_SECONDS)
                 try:
                     stats = await reconcile_once(
                         db.pool,
                         client,
                         base_url=settings.GATEWAY_API_BASE_URL,
                         min_age_seconds=settings.RECONCILE_MIN_AGE_SECONDS,
-                        lookback_seconds=settings.RECONCILE_LOOKBACK_SECONDS,
+                        lookback_seconds=lookback,
                         page_size=settings.RECONCILE_PAGE_SIZE,
                         max_rps=settings.RECONCILE_MAX_RPS,
                         recheck_seconds=settings.RECONCILE_RECHECK_SECONDS,
                         recheck_limit=settings.RECONCILE_RECHECK_LIMIT,
+                        recheck_every_seconds=settings.RECONCILE_RECHECK_EVERY_SECONDS,
                     )
+                    if sweep and not stats["list_failures"]:  # otherwise sweep again next pass
+                        next_sweep = time.monotonic() + settings.RECONCILE_SWEEP_INTERVAL
                     if args.once or any(
-                        stats[key] for key in ("repaired_missing", "repaired_stale", "errors")
+                        stats[key]
+                        for key in ("repaired_missing", "repaired_stale", "errors", "list_failures")
                     ):
                         print(stats, flush=True)
                 except Exception:

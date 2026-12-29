@@ -1,6 +1,30 @@
 """Pure invariant evaluation and Markdown report rendering for chaos runs."""
 
 
+UNPAID_STATES = ("created", "failed", "authorized")
+PAID_STATES = ("captured", "partially_refunded")
+
+
+def payments_reported_paid_twice(merchant_events: list[dict]) -> set[str]:
+    """Payments for which two updates both said the money had just arrived.
+
+    The merchant mock ships once whatever it is told, so this looks at what the
+    server actually sent.
+    """
+    seen: set[str] = set()
+    twice: set[str] = set()
+    for event in merchant_events:
+        payload = event["payload"]
+        if (
+            payload.get("from_state") in UNPAID_STATES
+            and payload.get("to_state") in PAID_STATES
+            and payload.get("reason") != "refund_failed"
+        ):
+            payment_id = payload["gateway_payment_id"]
+            (twice if payment_id in seen else seen).add(payment_id)
+    return twice
+
+
 def expected_state(info: dict) -> str:
     """The PaySentinel state a gateway payment should end in."""
     return info.get("expected_state", info["status"])
@@ -14,7 +38,7 @@ def evaluate_invariants(
     outbox_keys: set[str],
     merchant: dict,
 ) -> list[dict]:
-    """Evaluate invariants I1-I6 against collected run data."""
+    """Evaluate invariants I1-I7 against collected run data."""
     total = len(truth)
     matched = 0
     missing_ids: list[str] = []
@@ -63,7 +87,9 @@ def evaluate_invariants(
         for pid, info in truth.items()
         if expected_state(info) in ("captured", "partially_refunded") and fulfilments.get(pid, 0) != 1
     }
-    i5_violations = dup_violations | captured_violations
+    i5_violations = (
+        dup_violations | captured_violations | payments_reported_paid_twice(merchant_events)
+    )
     i5_passed = not i5_violations
     i5_detail = f"{len(i5_violations)} violations"
 
@@ -83,6 +109,17 @@ def evaluate_invariants(
             i6_violations += 1
     i6_passed = i6_violations == 0
     i6_detail = f"{i6_violations} violations"
+
+    # truth["amount_refunded"] holds processed refunds only, so anything above it
+    # is a refund the merchant was told about that never happened.
+    never_refunded = {
+        payload["gateway_payment_id"]
+        for payload in (event["payload"] for event in merchant_events)
+        if (payload.get("amount_refunded_paise") or 0)
+        > truth.get(payload["gateway_payment_id"], {}).get("amount_refunded", float("inf"))
+    }
+    i7_passed = not never_refunded
+    i7_detail = f"{len(never_refunded)} violations"
 
     return [
         {
@@ -120,6 +157,12 @@ def evaluate_invariants(
             "name": "merchant final state equals truth",
             "passed": i6_passed,
             "detail": i6_detail,
+        },
+        {
+            "id": "I7",
+            "name": "no refund reported that never happened",
+            "passed": i7_passed,
+            "detail": i7_detail,
         },
     ]
 
