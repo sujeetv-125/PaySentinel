@@ -128,7 +128,8 @@ outside Docker, copy `.env.example` to `.env` or export `APP_ENV=development`.
 ```bash
 docker compose up -d db
 python -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
+pip install -r requirements-dev.txt
+ruff check .
 pytest
 ```
 
