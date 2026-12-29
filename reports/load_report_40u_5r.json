@@ -5,8 +5,8 @@
     "rate_per_user": 5.0,
     "target_rps": 200.0,
     "duration": 60,
-    "workers": 3,
-    "delivery_workers": 2,
+    "workers": 1,
+    "delivery_workers": 1,
     "drain_timeout": 120,
     "merchant_faults": false,
     "merchant_fail_rate": 0.0,
@@ -15,30 +15,30 @@
   "stats": {
     "webhook_duplicate": {
       "name": "webhook_duplicate",
-      "requests": 3589,
+      "requests": 3543,
       "failures": 0,
-      "rps": 60.78618679854352,
-      "p50": 26.0,
-      "p95": 45.0,
-      "p99": 64.0
+      "rps": 59.933508398234395,
+      "p50": 50.0,
+      "p95": 79.0,
+      "p99": 100.0
     },
     "webhook_new": {
       "name": "webhook_new",
-      "requests": 8251,
+      "requests": 8297,
       "failures": 0,
-      "rps": 139.74556346469282,
-      "p50": 28.0,
-      "p95": 50.0,
-      "p99": 66.0
+      "rps": 140.35233394867367,
+      "p50": 52.0,
+      "p95": 82.0,
+      "p99": 110.0
     },
     "Aggregated": {
       "name": "Aggregated",
       "requests": 11840,
       "failures": 0,
-      "rps": 200.53175026323635,
-      "p50": 27.0,
-      "p95": 48.0,
-      "p99": 66.0
+      "rps": 200.28584234690805,
+      "p50": 51.0,
+      "p95": 81.0,
+      "p99": 110.0
     }
   },
   "checks": [
@@ -52,7 +52,7 @@
       "id": "L2",
       "name": "every acked event persisted",
       "passed": true,
-      "detail": "acked=8342, found=8342, missing=0"
+      "detail": "acked=8346, found=8346, missing=0"
     },
     {
       "id": "L3",
@@ -64,7 +64,7 @@
       "id": "L4",
       "name": "fully delivered",
       "passed": true,
-      "detail": "pending=0, delivered=8342, dead=0"
+      "detail": "pending=0, delivered=8346, dead=0"
     },
     {
       "id": "L5",
@@ -76,25 +76,25 @@
   "facts": {
     "lost": 0,
     "duplicate_effects": 0,
-    "acked_new_events": 8342,
-    "locust_webhook_new_requests": 8251,
-    "locust_csv_undercount": 91,
-    "events_in_db": 8342,
+    "acked_new_events": 8346,
+    "locust_webhook_new_requests": 8297,
+    "locust_csv_undercount": 49,
+    "events_in_db": 8346,
     "unacked_events_in_db": 0,
-    "webhook_duplicate_requests": 3589,
+    "webhook_duplicate_requests": 3543,
     "locust_exit_code": 0,
-    "elapsed_seconds": 61.18,
-    "drain_seconds": 2.05,
+    "elapsed_seconds": 61.96,
+    "drain_seconds": 0.04,
     "dead_rows_replayed": 0,
     "outbox_pending": 0,
-    "outbox_delivered": 8342,
+    "outbox_delivered": 8346,
     "outbox_dead": 0,
-    "merchant_unique": 8342,
+    "merchant_unique": 8346,
     "merchant_redundant_deliveries": 0,
     "max_fulfilments_per_payment": 1,
     "missing_at_merchant": 0,
     "unexpected_at_merchant": 0,
-    "worker_replicas": 3,
-    "delivery_replicas": 2
+    "worker_replicas": 1,
+    "delivery_replicas": 1
   }
 }

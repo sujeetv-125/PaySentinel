@@ -192,7 +192,7 @@ Alertmanager to be notified.
 
 ```bash
 python scripts/chaos_run.py --payments 1000 --seed 7
-python scripts/load_run.py --users 40 --rate-per-user 5 --duration 60
+python scripts/load_run.py --users 40 --rate-per-user 5 --duration 60 --workers 1 --delivery-workers 1
 ```
 
 Both **wipe the pipeline tables** and refuse non-local databases. The chaos run drops, duplicates and
@@ -205,8 +205,14 @@ fail. It then checks:
 - I6 the last update the merchant **received** matches the gateway
 - I7 the merchant was never told of a refund the gateway did not process
 
-The files in `reports/` were measured on an earlier version (commit `4b3011e`). Re-run both commands
-to regenerate them before quoting numbers.
+## Results
+
+Measured locally with 1 worker and 1 delivery worker (matching `docker-compose.prod.yml`):
+
+- **Chaos (`--payments 1000 --seed 7`):** 1,000 payments (2,224 gateway events), invariants **I1–I7
+  passed**, 0 lost and 0 duplicate effects under the simulated faults ([report](reports/chaos_report.md)).
+- **Load (`--users 40 --rate-per-user 5 --duration 60`):** sustained **200.3 req/s**, **p95 81 ms**
+  (p99 110 ms), 0 failed requests, checks **L1–L5 passed** ([report](reports/load_report_40u_5r.md)).
 
 ## Migrations
 
