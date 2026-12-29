@@ -1,0 +1,152 @@
+{
+  "payment_id": "pay_UHmIP7OBKafnl9",
+  "expected": {
+    "state": "partially_refunded",
+    "refunded_paise": 10000
+  },
+  "events": [
+    {
+      "type": "payment.authorized",
+      "source": "webhook",
+      "payload": {
+        "event": "payment.authorized",
+        "entity": "event",
+        "payload": {
+          "payment": {
+            "entity": {
+              "id": "pay_UHmIP7OBKafnl9",
+              "fee": null,
+              "tax": null,
+              "bank": "redacted",
+              "amount": 200000,
+              "entity": "payment",
+              "method": "netbanking",
+              "status": "authorized",
+              "wallet": null,
+              "captured": false,
+              "currency": "INR",
+              "order_id": "order_UHmI924bF4dknl",
+              "created_at": 1798528861,
+              "error_code": null,
+              "error_step": null,
+              "invoice_id": null,
+              "error_reason": null,
+              "error_source": null,
+              "international": false,
+              "refund_status": null,
+              "amount_refunded": 0,
+              "error_description": null
+            }
+          }
+        },
+        "contains": [
+          "payment"
+        ],
+        "account_id": "redacted",
+        "created_at": 1798528865
+      }
+    },
+    {
+      "type": "payment.captured",
+      "source": "webhook",
+      "payload": {
+        "event": "payment.captured",
+        "entity": "event",
+        "payload": {
+          "payment": {
+            "entity": {
+              "id": "pay_UHmIP7OBKafnl9",
+              "fee": 5192,
+              "tax": 792,
+              "bank": "redacted",
+              "amount": 200000,
+              "entity": "payment",
+              "method": "netbanking",
+              "reward": null,
+              "status": "captured",
+              "wallet": null,
+              "captured": true,
+              "currency": "INR",
+              "order_id": "order_UHmI924bF4dknl",
+              "created_at": 1798528861,
+              "error_code": null,
+              "error_step": null,
+              "invoice_id": null,
+              "base_amount": 200000,
+              "error_reason": null,
+              "error_source": null,
+              "international": false,
+              "refund_status": null,
+              "amount_refunded": 0,
+              "error_description": null
+            }
+          }
+        },
+        "contains": [
+          "payment"
+        ],
+        "account_id": "redacted",
+        "created_at": 1798528865
+      }
+    },
+    {
+      "type": "refund.processed",
+      "source": "webhook",
+      "payload": {
+        "event": "refund.processed",
+        "entity": "event",
+        "payload": {
+          "refund": {
+            "entity": {
+              "id": "rfnd_UHoJy3MbFjQ05k",
+              "amount": 10000,
+              "entity": "refund",
+              "status": "processed",
+              "receipt": null,
+              "batch_id": null,
+              "currency": "INR",
+              "created_at": 1798535993,
+              "payment_id": "pay_UHmIP7OBKafnl9",
+              "speed_processed": "normal",
+              "speed_requested": "normal"
+            }
+          },
+          "payment": {
+            "entity": {
+              "id": "pay_UHmIP7OBKafnl9",
+              "fee": 5192,
+              "tax": 792,
+              "bank": "redacted",
+              "amount": 200000,
+              "entity": "payment",
+              "method": "netbanking",
+              "status": "captured",
+              "wallet": null,
+              "captured": true,
+              "currency": "INR",
+              "order_id": "order_UHmI924bF4dknl",
+              "created_at": 1798528861,
+              "error_code": null,
+              "error_step": null,
+              "invoice_id": null,
+              "base_amount": 200000,
+              "error_reason": null,
+              "error_source": null,
+              "international": false,
+              "refund_status": "partial",
+              "amount_refunded": 10000,
+              "error_description": null,
+              "amount_transferred": 0
+            }
+          }
+        },
+        "contains": [
+          "refund",
+          "payment"
+        ],
+        "account_id": "redacted",
+        "created_at": 1798535997
+      }
+    }
+  ]
+}

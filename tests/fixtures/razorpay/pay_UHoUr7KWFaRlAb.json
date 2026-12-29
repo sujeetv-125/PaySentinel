@@ -1,5 +1,5 @@
 {
-  "payment_id": "pay_UGwHow08rlF7n1",
+  "payment_id": "pay_UHoUr7KWFaRlAb",
   "expected": {
     "state": "captured",
     "refunded_paise": 0
@@ -14,33 +14,24 @@
         "payload": {
           "payment": {
             "entity": {
-              "id": "pay_UGwHow08rlF7n1",
+              "id": "pay_UHoUr7KWFaRlAb",
               "fee": 5192,
               "tax": 792,
-              "vpa": null,
               "bank": "redacted",
-              "email": "redacted",
-              "notes": {},
               "amount": 200000,
               "entity": "payment",
               "method": "netbanking",
               "status": "captured",
               "wallet": null,
-              "card_id": null,
-              "contact": "redacted",
               "captured": true,
               "currency": "INR",
-              "order_id": "order_UGwF6HUuQVvrm4",
-              "created_at": 1798345704,
+              "order_id": "order_UHoUcFdbLcAkJo",
+              "created_at": 1798536611,
               "error_code": null,
               "error_step": null,
               "invoice_id": null,
-              "description": "redacted",
               "error_reason": null,
               "error_source": null,
-              "acquirer_data": {
-                "bank_transaction_id": "redacted"
-              },
               "international": false,
               "refund_status": null,
               "amount_refunded": 0,

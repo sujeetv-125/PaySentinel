@@ -1,0 +1,50 @@
+{
+  "payment_id": "pay_UHmKiD962FWAXP",
+  "expected": {
+    "state": "failed",
+    "refunded_paise": 0
+  },
+  "events": [
+    {
+      "type": "payment.failed",
+      "source": "webhook",
+      "payload": {
+        "event": "payment.failed",
+        "entity": "event",
+        "payload": {
+          "payment": {
+            "entity": {
+              "id": "pay_UHmKiD962FWAXP",
+              "fee": null,
+              "tax": null,
+              "bank": "redacted",
+              "amount": 200000,
+              "entity": "payment",
+              "method": "netbanking",
+              "status": "failed",
+              "wallet": null,
+              "captured": false,
+              "currency": "INR",
+              "order_id": "order_UHmBg20Gsszf5x",
+              "created_at": 1798528992,
+              "error_code": "redacted",
+              "error_step": "redacted",
+              "invoice_id": null,
+              "error_reason": "redacted",
+              "error_source": "redacted",
+              "international": false,
+              "refund_status": null,
+              "amount_refunded": 0,
+              "error_description": "redacted"
+            }
+          }
+        },
+        "contains": [
+          "payment"
+        ],
+        "account_id": "redacted",
+        "created_at": 1798528996
+      }
+    }
+  ]
+}

@@ -107,11 +107,9 @@ Delivery is at-least-once with an idempotency key, not exactly-once.
 
 ## Limits
 
-- **Razorpay webhooks are not verified yet.** The reconciler has been run against the Razorpay Test
-  Mode API (capture, failure, partial and full refunds, failed refund), but every event in
-  `tests/fixtures/razorpay/` came from the reconciler, not from a webhook. Nothing has been run
-  against live Razorpay, and Test Mode does not simulate late authorization. Runbook:
-  [docs/testmode.md](docs/testmode.md).
+- **Tested with Razorpay Test Mode, not live.** Webhooks and the reconciler were both verified
+  there: capture, failure, partial and full refunds, a failed refund, and a repair after an
+  outage. Test Mode does not simulate late authorization.
 - One PostgreSQL instance: no replication or failover.
 - After a delivery is dead-lettered, later versions are sent without it. Replaying it later is safe
   only for a merchant that follows rule 3 of the merchant contract.
@@ -123,7 +121,7 @@ Delivery is at-least-once with an idempotency key, not exactly-once.
 ## Quickstart (local)
 
 ```bash
-git clone https://github.com/sujeetv-125/PaySentinel.git
+git clone [https://github.com/sujeetv-125/PaySentinel.git](https://github.com/sujeetv-125/PaySentinel.git)
 cd PaySentinel
 docker compose up --build -d
 curl localhost:8000/health

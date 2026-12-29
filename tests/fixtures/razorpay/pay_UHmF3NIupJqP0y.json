@@ -1,5 +1,5 @@
 {
-  "payment_id": "pay_UGwKZsjkS8otkA",
+  "payment_id": "pay_UHmF3NIupJqP0y",
   "expected": {
     "state": "failed",
     "refunded_paise": 0
@@ -7,40 +7,32 @@
   "events": [
     {
       "type": "payment.failed",
-      "source": "reconciler",
+      "source": "webhook",
       "payload": {
         "event": "payment.failed",
         "entity": "event",
         "payload": {
           "payment": {
             "entity": {
-              "id": "pay_UGwKZsjkS8otkA",
+              "id": "pay_UHmF3NIupJqP0y",
               "fee": null,
               "tax": null,
-              "vpa": null,
-              "bank": "redacted",
-              "email": "redacted",
-              "notes": {},
+              "bank": null,
               "amount": 200000,
               "entity": "payment",
-              "method": "netbanking",
+              "method": "card",
+              "reward": null,
               "status": "failed",
               "wallet": null,
-              "card_id": null,
-              "contact": "redacted",
               "captured": false,
               "currency": "INR",
-              "order_id": "order_UGwKH6v5NoDPhc",
-              "created_at": 1798345860,
+              "order_id": "order_UHmBg20Gsszf5x",
+              "created_at": 1798528671,
               "error_code": "redacted",
               "error_step": "redacted",
               "invoice_id": null,
-              "description": "redacted",
               "error_reason": "redacted",
               "error_source": "redacted",
-              "acquirer_data": {
-                "bank_transaction_id": null
-              },
               "international": false,
               "refund_status": null,
               "amount_refunded": 0,
@@ -48,7 +40,11 @@
             }
           }
         },
-        "synthetic": true
+        "contains": [
+          "payment"
+        ],
+        "account_id": "redacted",
+        "created_at": 1798528678
       }
     }
   ]

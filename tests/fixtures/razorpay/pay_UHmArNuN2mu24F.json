@@ -1,0 +1,93 @@
+{
+  "payment_id": "pay_UHmArNuN2mu24F",
+  "expected": {
+    "state": "captured",
+    "refunded_paise": 0
+  },
+  "events": [
+    {
+      "type": "payment.authorized",
+      "source": "webhook",
+      "payload": {
+        "event": "payment.authorized",
+        "entity": "event",
+        "payload": {
+          "payment": {
+            "entity": {
+              "id": "pay_UHmArNuN2mu24F",
+              "fee": null,
+              "tax": null,
+              "bank": "redacted",
+              "amount": 200000,
+              "entity": "payment",
+              "method": "netbanking",
+              "status": "authorized",
+              "wallet": null,
+              "captured": false,
+              "currency": "INR",
+              "order_id": "order_UHmAZz4EZ8d98W",
+              "created_at": 1798528432,
+              "error_code": null,
+              "error_step": null,
+              "invoice_id": null,
+              "error_reason": null,
+              "error_source": null,
+              "international": false,
+              "refund_status": null,
+              "amount_refunded": 0,
+              "error_description": null
+            }
+          }
+        },
+        "contains": [
+          "payment"
+        ],
+        "account_id": "redacted",
+        "created_at": 1798528437
+      }
+    },
+    {
+      "type": "payment.captured",
+      "source": "webhook",
+      "payload": {
+        "event": "payment.captured",
+        "entity": "event",
+        "payload": {
+          "payment": {
+            "entity": {
+              "id": "pay_UHmArNuN2mu24F",
+              "fee": 5192,
+              "tax": 792,
+              "bank": "redacted",
+              "amount": 200000,
+              "entity": "payment",
+              "method": "netbanking",
+              "reward": null,
+              "status": "captured",
+              "wallet": null,
+              "captured": true,
+              "currency": "INR",
+              "order_id": "order_UHmAZz4EZ8d98W",
+              "created_at": 1798528432,
+              "error_code": null,
+              "error_step": null,
+              "invoice_id": null,
+              "base_amount": 200000,
+              "error_reason": null,
+              "error_source": null,
+              "international": false,
+              "refund_status": null,
+              "amount_refunded": 0,
+              "error_description": null
+            }
+          }
+        },
+        "contains": [
+          "payment"
+        ],
+        "account_id": "redacted",
+        "created_at": 1798528437
+      }
+    }
+  ]
+}

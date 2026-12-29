@@ -1,46 +1,37 @@
 {
-  "payment_id": "pay_UGwQgwJRVL8898",
+  "payment_id": "pay_UHmJ8QDWYkb9p8",
   "expected": {
     "state": "refunded",
     "refunded_paise": 200000
   },
   "events": [
     {
-      "type": "payment.captured",
-      "source": "reconciler",
+      "type": "payment.authorized",
+      "source": "webhook",
       "payload": {
-        "event": "payment.captured",
+        "event": "payment.authorized",
         "entity": "event",
         "payload": {
           "payment": {
             "entity": {
-              "id": "pay_UGwQgwJRVL8898",
-              "fee": 5192,
-              "tax": 792,
-              "vpa": null,
+              "id": "pay_UHmJ8QDWYkb9p8",
+              "fee": null,
+              "tax": null,
               "bank": "redacted",
-              "email": "redacted",
-              "notes": {},
               "amount": 200000,
               "entity": "payment",
               "method": "netbanking",
-              "status": "captured",
+              "status": "authorized",
               "wallet": null,
-              "card_id": null,
-              "contact": "redacted",
-              "captured": true,
+              "captured": false,
               "currency": "INR",
-              "order_id": "order_UGwQVCNHypgzi2",
-              "created_at": 1798346208,
+              "order_id": "order_UHmIvWCwkVi5d0",
+              "created_at": 1798528902,
               "error_code": null,
               "error_step": null,
               "invoice_id": null,
-              "description": "redacted",
               "error_reason": null,
               "error_source": null,
-              "acquirer_data": {
-                "bank_transaction_id": "redacted"
-              },
               "international": false,
               "refund_status": null,
               "amount_refunded": 0,
@@ -48,99 +39,113 @@
             }
           }
         },
-        "synthetic": true
+        "contains": [
+          "payment"
+        ],
+        "account_id": "redacted",
+        "created_at": 1798528906
       }
     },
     {
-      "type": "refund.processed",
-      "source": "reconciler",
+      "type": "payment.captured",
+      "source": "webhook",
       "payload": {
-        "event": "refund.processed",
+        "event": "payment.captured",
         "entity": "event",
         "payload": {
           "payment": {
             "entity": {
-              "id": "pay_UGwQgwJRVL8898",
+              "id": "pay_UHmJ8QDWYkb9p8",
               "fee": 5192,
               "tax": 792,
-              "vpa": null,
               "bank": "redacted",
-              "email": "redacted",
-              "notes": {},
               "amount": 200000,
               "entity": "payment",
               "method": "netbanking",
+              "reward": null,
               "status": "captured",
               "wallet": null,
-              "card_id": null,
-              "contact": "redacted",
               "captured": true,
               "currency": "INR",
-              "order_id": "order_UGwQVCNHypgzi2",
-              "created_at": 1798346208,
+              "order_id": "order_UHmIvWCwkVi5d0",
+              "created_at": 1798528902,
               "error_code": null,
               "error_step": null,
               "invoice_id": null,
-              "description": "redacted",
+              "base_amount": 200000,
               "error_reason": null,
               "error_source": null,
-              "acquirer_data": {
-                "bank_transaction_id": "redacted"
-              },
               "international": false,
-              "refund_status": "partial",
-              "amount_refunded": 2000,
+              "refund_status": null,
+              "amount_refunded": 0,
               "error_description": null
             }
           }
         },
-        "synthetic": true
+        "contains": [
+          "payment"
+        ],
+        "account_id": "redacted",
+        "created_at": 1798528907
       }
     },
     {
       "type": "refund.processed",
-      "source": "reconciler",
+      "source": "webhook",
       "payload": {
         "event": "refund.processed",
         "entity": "event",
         "payload": {
+          "refund": {
+            "entity": {
+              "id": "rfnd_UHoLEe6XNc80r0",
+              "amount": 200000,
+              "entity": "refund",
+              "status": "processed",
+              "receipt": null,
+              "batch_id": null,
+              "currency": "INR",
+              "created_at": 1798536065,
+              "payment_id": "pay_UHmJ8QDWYkb9p8",
+              "speed_processed": "normal",
+              "speed_requested": "normal"
+            }
+          },
           "payment": {
             "entity": {
-              "id": "pay_UGwQgwJRVL8898",
+              "id": "pay_UHmJ8QDWYkb9p8",
               "fee": 5192,
               "tax": 792,
-              "vpa": null,
               "bank": "redacted",
-              "email": "redacted",
-              "notes": {},
               "amount": 200000,
               "entity": "payment",
               "method": "netbanking",
               "status": "refunded",
               "wallet": null,
-              "card_id": null,
-              "contact": "redacted",
               "captured": true,
               "currency": "INR",
-              "order_id": "order_UGwQVCNHypgzi2",
-              "created_at": 1798346208,
+              "order_id": "order_UHmIvWCwkVi5d0",
+              "created_at": 1798528902,
               "error_code": null,
               "error_step": null,
               "invoice_id": null,
-              "description": "redacted",
+              "base_amount": 200000,
               "error_reason": null,
               "error_source": null,
-              "acquirer_data": {
-                "bank_transaction_id": "redacted"
-              },
               "international": false,
               "refund_status": "full",
               "amount_refunded": 200000,
-              "error_description": null
+              "error_description": null,
+              "amount_transferred": 0
             }
           }
         },
-        "synthetic": true
+        "contains": [
+          "refund",
+          "payment"
+        ],
+        "account_id": "redacted",
+        "created_at": 1798536069
       }
     }
   ]
