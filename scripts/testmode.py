@@ -1,6 +1,7 @@
 """Tools for a Razorpay Test Mode run. Instructions: docs/testmode.md.
 
-    python -m scripts.testmode check                  compare PaySentinel with Razorpay
+    python -m scripts.testmode check                  compare PaySentinel with Razorpay,
+                                                      and require that webhooks arrived
     python -m scripts.testmode export DIR             save redacted payloads as test fixtures
     python -m scripts.testmode refund PAYMENT PAISE   refund, and watch what Razorpay reports
 """
@@ -49,6 +50,21 @@ def expected(payment: dict, refunds: list[dict]) -> tuple[str | None, int]:
     return payment["status"], 0
 
 
+def webhook_problem(events: dict[str, dict[str, int]], allowed: int) -> str | None:
+    """Why this run has not shown that webhooks work, or None.
+
+    `events` maps each payment to its event count by source. The reconciler fills
+    in what webhooks miss, so states can match when not one webhook arrived.
+    """
+    missing = [payment_id for payment_id, by_source in events.items() if not by_source.get("webhook")]
+    if events and len(missing) == len(events):
+        return ("No webhook arrived for any payment. Check the webhook URL, secret and "
+                "enabled events in the Dashboard.")
+    if len(missing) > allowed:
+        return f"No webhook for {', '.join(missing)} (payments allowed without one: {allowed})."
+    return None
+
+
 def connect(base_url: str) -> httpx.Client:
     settings = get_settings()
     if not settings.RAZORPAY_KEY_ID.startswith("rzp_test_") and not base_url.startswith(LOCAL):
@@ -78,11 +94,12 @@ def known_payments(db: psycopg.Connection, api: httpx.Client):
         time.sleep(0.2)
 
 
-def check(db: psycopg.Connection, api: httpx.Client, merchant: str) -> int:
+def check(db: psycopg.Connection, api: httpx.Client, merchant: str, allow_no_webhook: int) -> int:
     fulfilled = None
     if merchant:
         fulfilled = httpx.get(f"{merchant}/received").raise_for_status().json()["fulfilments"]
     total = wrong = 0
+    events: dict[str, dict[str, int]] = {}
     for payment_id, state, refunded, payment, refunds in known_payments(db, api):
         want, want_refunded = expected(payment, refunds)
         if want is None:
@@ -99,10 +116,19 @@ def check(db: psycopg.Connection, api: httpx.Client, merchant: str) -> int:
         total += 1
         wrong += bool(problems)
         verdict = "WRONG: " + "; ".join(problems) if problems else "ok"
+        events[payment_id] = dict(db.execute(
+            "SELECT source, COUNT(*) FROM events WHERE gateway = 'razorpay' "
+            "AND gateway_payment_id = %s GROUP BY source", (payment_id,),
+        ).fetchall())
         print(f"{payment_id}  {want} {want_refunded} "
-              f"(amount_refunded={payment.get('amount_refunded')})  {verdict}")
+              f"(amount_refunded={payment.get('amount_refunded')}) "
+              f"webhooks={events[payment_id].get('webhook', 0)} "
+              f"repairs={events[payment_id].get('reconciler', 0)}  {verdict}")
     print(f"{total - wrong}/{total} match Razorpay")
-    return 1 if wrong or not total else 0
+    problem = webhook_problem(events, allow_no_webhook)
+    if problem:
+        print(problem)
+    return 1 if wrong or problem or not total else 0
 
 
 def export(db: psycopg.Connection, api: httpx.Client, directory: Path) -> int:
@@ -161,7 +187,9 @@ def main() -> int:
     parser.add_argument("--api", default=RAZORPAY)
     parser.add_argument("--merchant", default="http://localhost:9000", help='"" to skip')
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("check")
+    checking = commands.add_parser("check")
+    checking.add_argument("--allow-no-webhook", type=int, default=0, metavar="N",
+                          help="payments that may have been repaired without any webhook")
     commands.add_parser("export").add_argument("directory", type=Path)
     refunding = commands.add_parser("refund")
     refunding.add_argument("payment_id")
@@ -173,7 +201,7 @@ def main() -> int:
             return refund(api, args.payment_id, args.paise)
         with psycopg.connect(get_settings().DATABASE_URL) as db:
             if args.command == "check":
-                return check(db, api, args.merchant)
+                return check(db, api, args.merchant, args.allow_no_webhook)
             return export(db, api, args.directory)
 
 
