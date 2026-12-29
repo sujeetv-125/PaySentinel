@@ -8,7 +8,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY app ./app
 COPY merchant_mock ./merchant_mock
 COPY simulator ./simulator
-COPY scripts/prune.py ./scripts/prune.py
+COPY scripts/prune.py scripts/reset_demo.py ./scripts/
 
 RUN useradd --system --uid 10001 appuser
 USER appuser

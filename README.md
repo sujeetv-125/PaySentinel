@@ -147,7 +147,7 @@ docker compose -f docker-compose.prod.yml up -d --build
 
 Only Caddy is published, with automatic HTTPS. Unless `APP_ENV=development`, the app refuses to
 start with the development secrets or without an admin password. Everything except
-`/webhooks/razorpay` and `/health` needs the admin login. In the Razorpay
+`/webhooks/razorpay`, `/health` and `/health/pipeline` needs the admin login. In the Razorpay
 dashboard, set the webhook URL to `https://<DOMAIN>/webhooks/razorpay` with the same secret, and
 enable the `payment.authorized`, `payment.captured`, `payment.failed`, `refund.processed` and
 `refund.failed` events.
@@ -165,6 +165,8 @@ once a minute.
 | One payment's history | `GET /payments/{id}` |
 | Back up the database (cron) | `scripts/backup.sh` |
 | Remove old delivered rows | `docker compose -f docker-compose.prod.yml exec app python -m scripts.prune --days 90` |
+| Get told when something is stuck | Point an uptime monitor at `GET /health/pipeline` (503 on dead letters or a backlog) |
+| Clear the public demo's data (cron) | `docker compose -f docker-compose.prod.yml -f docker-compose.demo.yml exec -T app python -m scripts.reset_demo` |
 
 Monitoring (local): `docker compose --profile monitoring up -d prometheus grafana`, then
 http://localhost:3000 and http://localhost:9090. Alert rules are in `monitoring/alerts.yml`; add

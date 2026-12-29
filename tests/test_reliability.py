@@ -23,6 +23,7 @@ from app.delivery import _claim, deliver_one
 from app.main import app as api
 from app.reconciler import reconcile_once, settled_view
 from merchant_mock.main import should_fulfil
+from scripts import reset_demo
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -630,9 +631,32 @@ def test_admin_routes_need_a_login(monkeypatch) -> None:
         assert client.post("/outbox/replay-dead", auth=login,
                            headers={"Sec-Fetch-Site": "cross-site"}).status_code == 403
         assert client.get("/health").status_code == 200
+        assert client.get("/health/pipeline").status_code != 401
         response = client.post("/webhooks/razorpay", content=b"{}")
         assert response.json() == {"error": "invalid_signature"}
         assert client.post("/demo/run", auth=login).status_code == 404
+
+
+def test_pipeline_health_reports_stuck_and_given_up_work(db) -> None:
+    with TestClient(api) as client:
+        assert client.get("/health/pipeline").json() == {"status": "ok"}
+        add_event(db, "stuck", "payment.captured")
+        db.execute("UPDATE events SET received_at = now() - interval '1 hour'")
+        response = client.get("/health/pipeline")
+        assert (response.status_code, response.json()["problems"]) == (503, ["events_not_processed"])
+        db.execute("UPDATE events SET dead_at = now()")
+        assert client.get("/health/pipeline").json()["problems"] == ["dead_events"]
+
+
+def test_demo_reset_refuses_outside_demo_mode(db, monkeypatch) -> None:
+    add_event(db, "kept", "payment.captured")
+    monkeypatch.setattr(reset_demo, "get_settings", lambda: Settings(DEMO_MODE=False))
+    with pytest.raises(SystemExit, match="DEMO_MODE is off"):
+        reset_demo.main()
+    assert db.execute("SELECT count(*) FROM events").fetchone() == (1,)
+    monkeypatch.setattr(reset_demo, "get_settings", lambda: Settings(DEMO_MODE=True))
+    reset_demo.main()
+    assert db.execute("SELECT count(*) FROM events").fetchone() == (0,)
 
 
 def test_oversized_request_is_refused() -> None:
