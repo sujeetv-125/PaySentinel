@@ -55,8 +55,8 @@ Refunds are tracked by refund ID and amount. A merchant may receive `partially_r
 always means the money was captured.
 
 The one exception is a failed refund. The payment steps back to what its processed refunds add up to,
-and the merchant gets an update with `"reason": "refund_failed"`, to be treated as a correction and
-not as a new sale. A failed refund stays failed, so arrival order still does not matter.
+and the merchant gets an update with `"reason": "refund_failed"`. It is a correction, not a new sale,
+which the merchant contract below already handles. A failed refund stays failed, so arrival order still does not matter.
 
 ## Guarantees
 
@@ -72,8 +72,14 @@ Delivery is at-least-once with an idempotency key, not exactly-once.
 | A worker crash loses nothing | one transaction for processing, leases for delivery | chaos with `kill -9` |
 | Missed webhooks are repaired | reconciler | chaos with drops and an outage |
 
-A merchant must verify `X-PaySentinel-Signature` (HMAC-SHA256 of `"{timestamp}.{body}"`) and
-deduplicate on `idempotency_key` **inside the signed body**. See `merchant_mock/main.py`.
+## Merchant contract
+
+1. Verify `X-PaySentinel-Signature` (HMAC-SHA256 of `"{timestamp}.{body}"`).
+2. Deduplicate on `idempotency_key` **inside the signed body**.
+3. Ignore a notification whose `version` is not newer than the last one you applied for that payment.
+4. Act on `to_state`, not on the change: ship once, when it is `captured` or `partially_refunded`.
+
+`merchant_mock/main.py` follows these rules.
 
 ## Limits
 
@@ -83,8 +89,8 @@ deduplicate on `idempotency_key` **inside the signed body**. See `merchant_mock/
   against live Razorpay, and Test Mode does not simulate late authorization. Runbook:
   [docs/testmode.md](docs/testmode.md).
 - One PostgreSQL instance: no replication or failover.
-- After a delivery is dead-lettered, later versions are sent without it. Consumers should ignore a
-  `version` older than one they already applied.
+- After a delivery is dead-lettered, later versions are sent without it. Replaying it later is safe
+  only for a merchant that follows rule 3 of the merchant contract.
 - The reconciler lists payments and refunds from the last 24 hours and re-checks unfinished payments
   from the last 5 days.
 - Verified in Test Mode: Razorpay counts a `pending` refund in `amount_refunded` (with

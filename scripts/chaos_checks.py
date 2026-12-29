@@ -1,6 +1,30 @@
 """Pure invariant evaluation and Markdown report rendering for chaos runs."""
 
 
+UNPAID_STATES = ("created", "failed", "authorized")
+PAID_STATES = ("captured", "partially_refunded")
+
+
+def payments_reported_paid_twice(merchant_events: list[dict]) -> set[str]:
+    """Payments for which two updates both said the money had just arrived.
+
+    The merchant mock ships once whatever it is told, so this looks at what the
+    server actually sent.
+    """
+    seen: set[str] = set()
+    twice: set[str] = set()
+    for event in merchant_events:
+        payload = event["payload"]
+        if (
+            payload.get("from_state") in UNPAID_STATES
+            and payload.get("to_state") in PAID_STATES
+            and payload.get("reason") != "refund_failed"
+        ):
+            payment_id = payload["gateway_payment_id"]
+            (twice if payment_id in seen else seen).add(payment_id)
+    return twice
+
+
 def expected_state(info: dict) -> str:
     """The PaySentinel state a gateway payment should end in."""
     return info.get("expected_state", info["status"])
@@ -63,7 +87,9 @@ def evaluate_invariants(
         for pid, info in truth.items()
         if expected_state(info) in ("captured", "partially_refunded") and fulfilments.get(pid, 0) != 1
     }
-    i5_violations = dup_violations | captured_violations
+    i5_violations = (
+        dup_violations | captured_violations | payments_reported_paid_twice(merchant_events)
+    )
     i5_passed = not i5_violations
     i5_detail = f"{len(i5_violations)} violations"
 

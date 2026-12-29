@@ -17,6 +17,7 @@ _events: list[dict] = []
 _seen_keys: set[str] = set()
 _duplicates: int = 0
 _fulfilments: dict[str, int] = defaultdict(int)
+_applied_versions: dict[str, int] = {}
 
 
 class ConfigUpdate(BaseModel):
@@ -29,16 +30,27 @@ def _get_secret() -> str:
 
 
 def should_fulfil(payload: dict, already_fulfilled: bool) -> bool:
-    """Whether this notification means "ship the order"."""
-    to_state, from_state = payload.get("to_state"), payload.get("from_state")
-    if payload.get("reason") == "refund_failed":
-        # A correction, not a new sale: ship only an order that never was.
-        return to_state in ("captured", "partially_refunded") and not already_fulfilled
-    # Fulfil when the money is first reported captured. A partial refund that
-    # arrives before "captured" also means the payment was captured.
-    return to_state == "captured" or (
-        to_state == "partially_refunded" and from_state in ("created", "failed", "authorized")
-    )
+    """Whether this notification means "ship the order".
+
+    Every notification says what the payment is now, so ship when it says the
+    money is captured, once. `from_state` is not used: the update that first
+    said "captured" may be late, dead-lettered or lost.
+    """
+    return not already_fulfilled and payload.get("to_state") in ("captured", "partially_refunded")
+
+
+def apply_notification(payload: dict) -> None:
+    """Apply one update, unless a newer one for this payment was already applied.
+
+    A replayed or delayed notification must not undo what a later one said.
+    """
+    payment_id, version = payload.get("gateway_payment_id"), payload.get("version")
+    if type(version) is int:
+        if version <= _applied_versions.get(payment_id, 0):
+            return
+        _applied_versions[payment_id] = version
+    if should_fulfil(payload, payment_id in _fulfilments):
+        _fulfilments[payment_id] += 1
 
 
 @app.post("/events")
@@ -94,8 +106,7 @@ async def receive_event(request: Request):
 
     _seen_keys.add(idempotency_key)
     _events.append({"idempotency_key": idempotency_key, "payload": payload})
-    if should_fulfil(payload, payload.get("gateway_payment_id") in _fulfilments):
-        _fulfilments[payload["gateway_payment_id"]] += 1
+    apply_notification(payload)
 
     if random.random() < _config["ack_loss_rate"]:
         return JSONResponse(status_code=500, content={"error": "ack_lost"})
@@ -118,6 +129,7 @@ async def reset_state():
     _seen_keys.clear()
     _duplicates = 0
     _fulfilments.clear()
+    _applied_versions.clear()
     return {"status": "reset"}
 
 

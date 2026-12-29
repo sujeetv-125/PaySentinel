@@ -175,3 +175,14 @@ def test_failed_report_has_no_zero_loss_claim() -> None:
     report = render_report(config, facts, results)
     assert "FAILED" in report
     assert "0 lost and 0 duplicate effects" not in report
+
+
+def test_i5_detects_a_server_that_reports_one_payment_paid_twice() -> None:
+    scenario = _make_scenario()
+    for event in scenario["merchant"]["events"]:
+        if event["payload"]["gateway_payment_id"] == "pay_ref":
+            event["payload"]["from_state"] = "authorized"
+            event["payload"]["to_state"] = (
+                "captured" if event["payload"]["version"] == 1 else "partially_refunded"
+            )
+    assert not _by_id(evaluate_invariants(**scenario))["I5"]["passed"]
