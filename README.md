@@ -77,10 +77,11 @@ deduplicate on `idempotency_key` **inside the signed body**. See `merchant_mock/
 
 ## Limits
 
-- Verified against Razorpay Test Mode (capture, failure, partial and full refunds, failed refund,
-  and reconciler repair; redacted payloads are replayed forwards and backwards in
-  `tests/test_real_payloads.py`), **not yet against live Razorpay**. Test Mode does not simulate
-  late authorization. Runbook: [docs/testmode.md](docs/testmode.md).
+- **Razorpay webhooks are not verified yet.** The reconciler has been run against the Razorpay Test
+  Mode API (capture, failure, partial and full refunds, failed refund), but every event in
+  `tests/fixtures/razorpay/` came from the reconciler, not from a webhook. Nothing has been run
+  against live Razorpay, and Test Mode does not simulate late authorization. Runbook:
+  [docs/testmode.md](docs/testmode.md).
 - One PostgreSQL instance: no replication or failover.
 - After a delivery is dead-lettered, later versions are sent without it. Consumers should ignore a
   `version` older than one they already applied.
@@ -97,7 +98,7 @@ deduplicate on `idempotency_key` **inside the signed body**. See `merchant_mock/
 ## Quickstart (local)
 
 ```bash
-git clone [https://github.com/sujeetv-125/PaySentinel.git](https://github.com/sujeetv-125/PaySentinel.git)
+git clone https://github.com/sujeetv-125/PaySentinel.git
 cd PaySentinel
 docker compose up --build -d
 curl localhost:8000/health
