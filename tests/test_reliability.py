@@ -17,6 +17,7 @@ from psycopg_pool import AsyncConnectionPool
 
 import app.auth
 import app.db
+import app.demo_api
 import app.processor
 from app.config import Settings, get_settings
 from app.delivery import _claim, deliver_one
@@ -657,6 +658,33 @@ def test_demo_reset_refuses_outside_demo_mode(db, monkeypatch) -> None:
     monkeypatch.setattr(reset_demo, "get_settings", lambda: Settings(DEMO_MODE=True))
     reset_demo.main()
     assert db.execute("SELECT count(*) FROM events").fetchone() == (0,)
+
+
+def test_demo_status_compares_the_gateway_with_paysentinel(db, monkeypatch) -> None:
+    for pid, event_type in (("match", "payment.captured"), ("behind", "payment.authorized")):
+        payload = {"payload": {"payment": {"entity": {"id": pid, "amount": 5000}}}}
+        db.execute(
+            "INSERT INTO events (gateway, gateway_event_id, event_type, gateway_payment_id, payload) "
+            "VALUES ('razorpay', %s, %s, %s, %s)", (str(uuid4()), event_type, pid, Jsonb(payload)),
+        )
+    run(drain)
+    truth = {pid: {"expected_state": "captured", "amount_refunded": 0}
+             for pid in ("match", "behind", "never-seen")}
+    stats = {"events_generated": 6, "events_dropped": 2, "events_gave_up": 1, "events_duplicated": 1}
+    sim = httpx.MockTransport(lambda request: httpx.Response(
+        200, json=truth if request.url.path == "/sim/truth" else stats))
+    monkeypatch.setattr(app.demo_api, "make_client", lambda: httpx.AsyncClient(transport=sim))
+    public_demo = Settings(DEMO_MODE=True, ADMIN_PASSWORD="a-long-password")
+    for module in (app.demo_api, app.auth):
+        monkeypatch.setattr(module, "get_settings", lambda: public_demo)
+    with TestClient(api) as client:  # no login: visitors see this
+        assert client.get("/demo/status").json() == {
+            "payments": 3, "matching": 1, "webhooks": 6, "webhooks_lost": 3,
+            "webhooks_duplicated": 1,
+        }
+    monkeypatch.setattr(app.demo_api, "get_settings", lambda: Settings(DEMO_MODE=False))
+    with TestClient(api) as client:
+        assert client.get("/demo/status", auth=("admin", "a-long-password")).status_code == 404
 
 
 def test_oversized_request_is_refused() -> None:

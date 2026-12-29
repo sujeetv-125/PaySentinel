@@ -15,7 +15,9 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from app.config import Settings, get_settings
 
 ALWAYS_PUBLIC = frozenset({"/health", "/health/pipeline", "/webhooks/razorpay"})
-DEMO_PUBLIC_GET = frozenset({"/dashboard", "/dashboard/summary", "/outbox", "/repairs"})
+DEMO_PUBLIC_GET = frozenset(
+    {"/dashboard", "/dashboard/summary", "/demo/status", "/outbox", "/repairs"}
+)
 
 
 def _is_public(method: str, path: str, settings: Settings) -> bool:
