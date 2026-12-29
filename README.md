@@ -41,8 +41,9 @@ flowchart LR
 3. **Deliver**: lease an outbox row, POST it with no transaction open, then mark it. Versions of one
    payment are sent in order. Retries back off up to 1 hour and give up about 24 hours after the
    first attempt. While one version waits to be retried, later versions wait with it.
-4. **Reconcile**: compare recent payments, recent refunds and unfinished payments with the gateway
-   API. Repairs are synthetic events, so they follow steps 2 and 3 like any webhook.
+4. **Reconcile**: compare recent payments, recent refunds, unfinished payments and payments with a
+   pending refund with the gateway API. Only processed refunds are counted. Repairs are synthetic
+   events, so they follow steps 2 and 3 like any webhook.
 
 ## Payment states
 
@@ -92,14 +93,12 @@ Delivery is at-least-once with an idempotency key, not exactly-once.
 - After a delivery is dead-lettered, later versions are sent without it. Replaying it later is safe
   only for a merchant that follows rule 3 of the merchant contract.
 - The reconciler lists payments and refunds from the last 24 hours and re-checks unfinished payments
-  from the last 5 days.
-- Verified in Test Mode: Razorpay counts a `pending` refund in `amount_refunded` (with
-  `refund_status=partial`) before it is processed, then resets `amount_refunded` to `0` if the
-  refund fails. Because of this, the reconciler can report a refund early if it polls while the
-  refund is `pending`; it is taken back when the failure arrives by webhook or shows up in the
-  24-hour refund list, and not otherwise.
-- After a failed refund, only processed refunds known by ID are counted, so another refund whose
-  webhook was lost is recovered only from the 24-hour refund list.
+  from the last 5 days. A refund webhook lost on an older payment is only noticed while the refund is
+  in that 24-hour list, unless the reconciler had already seen it pending.
+- Seen in Test Mode: Razorpay counts a `pending` refund in `amount_refunded` and resets it if the
+  refund fails. So PaySentinel does not trust that number: when it disagrees, the reconciler fetches
+  `/v1/payments/{id}/refunds`, counts only processed refunds, and re-checks a payment until none of
+  its refunds is pending.
 
 ## Quickstart (local)
 
@@ -177,11 +176,13 @@ python scripts/load_run.py --users 40 --rate-per-user 5 --duration 60
 
 Both **wipe the pipeline tables** and refuse non-local databases. The chaos run drops, duplicates and
 delays webhooks, rate-limits the gateway API, fails the merchant, kills workers with `SIGKILL`, takes
-the app down, and adds partial refunds and late authorizations. It then checks:
+the app down, and adds partial refunds, late authorizations and refunds that stay pending before they
+fail. It then checks:
 
 - I1 state matches the gateway, I2 no unprocessed events, I3 all deliveries completed
 - I4 the merchant received exactly the outbox keys, I5 no duplicate fulfilment
 - I6 the last update the merchant **received** matches the gateway
+- I7 the merchant was never told of a refund the gateway did not process
 
 The files in `reports/` were measured on an earlier version (commit `4b3011e`). Re-run both commands
 to regenerate them before quoting numbers.

@@ -169,6 +169,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--duplicate-rate", type=float, default=0.3)
     parser.add_argument("--partial-refund-rate", type=float, default=0.1)
     parser.add_argument("--late-auth-rate", type=float, default=0.05)
+    parser.add_argument("--failed-refund-rate", type=float, default=0.05)
+    parser.add_argument("--refund-pending-ms", type=int, default=25000)
     parser.add_argument("--max-delay-ms", type=int, default=3000)
     parser.add_argument("--sim-max-retries", type=int, default=1)
     parser.add_argument("--sim-retry-backoff-ms", type=int, default=100)
@@ -386,6 +388,8 @@ def main() -> int:
                     "seed": seed,
                     "partial_refund_rate": args.partial_refund_rate,
                     "late_auth_rate": args.late_auth_rate,
+                    "failed_refund_rate": args.failed_refund_rate,
+                    "refund_pending_ms": args.refund_pending_ms,
                 },
             ).raise_for_status()
 
@@ -535,6 +539,8 @@ def main() -> int:
                 "duplicate_rate": args.duplicate_rate,
                 "partial_refund_rate": args.partial_refund_rate,
                 "late_auth_rate": args.late_auth_rate,
+                "failed_refund_rate": args.failed_refund_rate,
+                "refund_pending_ms": args.refund_pending_ms,
                 "max_delay_ms": args.max_delay_ms,
                 "sim_max_retries": args.sim_max_retries,
                 "sim_retry_backoff_ms": args.sim_retry_backoff_ms,
@@ -560,6 +566,7 @@ def main() -> int:
                 "events_gave_up": sim_stats["events_gave_up"],
                 "delivery_failed_attempts": sim_stats["delivery_failed_attempts"],
                 "kills": final_kills,
+                "failed_refunds": sum(1 for info in truth.values() if "refund.failed" in info["events"]),
                 "app_outage_seconds": args.app_outage_seconds,
                 "repairs_made": repairs_after["total"] - repairs_before["total"],
                 "repairs_missing": repairs_after["missing"] - repairs_before["missing"],

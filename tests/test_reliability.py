@@ -20,7 +20,7 @@ import app.processor
 from app.config import Settings, get_settings
 from app.delivery import _claim, deliver_one
 from app.main import app as api
-from app.reconciler import reconcile_once
+from app.reconciler import reconcile_once, settled_view
 from merchant_mock.main import should_fulfil
 
 
@@ -245,11 +245,12 @@ def test_one_failing_payment_does_not_stop_the_reconciler(db, loop, failure) -> 
     ).fetchone() == (True,)
 
 
-def reconcile_against(handler):
+def reconcile_against(handler, **options):
     async def reconcile(pool):
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
             return await reconcile_once(pool, client, base_url="http://gw.test", gateway="test",
-                                        min_age_seconds=0, lookback_seconds=3600, max_rps=0)
+                                        min_age_seconds=0, lookback_seconds=3600, max_rps=0,
+                                        **options)
 
     return run(reconcile)
 
@@ -263,7 +264,7 @@ def test_refund_that_lands_during_a_pass_is_not_marked_as_already_counted(db) ->
         nonlocal calls
         calls += 1
         happened = calls > 1  # the refund is processed just after the first list call
-        if request.url.path == "/v1/refunds":
+        if request.url.path.endswith("/refunds"):
             items = [{"id": "rfnd_late", "payment_id": "late", "amount": 100,
                       "status": "processed"}] if happened else []
         else:
@@ -286,10 +287,10 @@ def test_failing_refund_list_does_not_stop_payment_repairs(db) -> None:
 
 
 def listing(payments: list, refunds: list | None = None):
-    """A gateway whose two list calls return exactly these records."""
+    """A gateway whose payment and refund lists return exactly these records."""
 
     def handler(request: httpx.Request) -> httpx.Response:
-        items = refunds or [] if request.url.path == "/v1/refunds" else payments
+        items = refunds or [] if request.url.path.endswith("/refunds") else payments
         return httpx.Response(200, json={"items": items})
 
     return handler
@@ -376,14 +377,14 @@ def test_a_failed_auto_refund_does_not_look_like_a_capture(db) -> None:
     assert sales(db) == 0
 
 
-def test_the_reconciler_takes_back_a_refund_it_counted_before_it_failed(db) -> None:
+def test_the_reconciler_takes_back_a_refund_that_failed(db) -> None:
     add_event(db, "r5", "payment.captured")
-    run(drain)
-    item = {"id": "r5", "amount": 5000, "status": "captured", "amount_refunded": 2468}
-    reconcile_against(listing([item]))
+    # Counted from a payment snapshot. The refund then failed and that webhook was lost.
+    add_event(db, "r5", "refund.processed", amount_refunded=2468, refund_status="partial")
     run(drain)
     assert payment(db, "r5")[:2] == ("partially_refunded", 2468)
 
+    item = {"id": "r5", "amount": 5000, "status": "captured", "amount_refunded": 2468}
     refund = {"id": "rfnd_5", "payment_id": "r5", "amount": 2468, "status": "failed"}
     gateway = listing([{**item, "amount_refunded": 0}], [refund])  # its webhook was lost
     assert reconcile_against(gateway)["repaired_stale"] == 1
@@ -393,6 +394,87 @@ def test_the_reconciler_takes_back_a_refund_it_counted_before_it_failed(db) -> N
 
     again = reconcile_against(gateway)
     assert (again["repaired_stale"], again["errors"]) == (0, 0)
+
+
+def razorpay(item: dict, refunds: list[dict], *, listed: bool = True):
+    """One payment on the gateway. `listed=False` once it has left the recent lists."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path in ("/v1/payments", "/v1/refunds"):
+            found = [item] if path == "/v1/payments" else refunds
+            return httpx.Response(200, json={"items": found if listed else []})
+        if path.endswith("/refunds"):
+            return httpx.Response(200, json={"items": refunds})
+        return httpx.Response(200, json=item)
+
+    return handler
+
+
+def pending_flag(db, pid) -> bool:
+    return db.execute(
+        "SELECT refund_pending FROM payments WHERE gateway_payment_id = %s", (pid,)
+    ).fetchone()[0]
+
+
+@pytest.mark.parametrize("outcome", ["processed", "failed"])
+def test_a_pending_refund_is_not_counted_and_is_checked_until_it_settles(db, outcome) -> None:
+    add_event(db, "r6", "payment.captured")
+    run(drain)
+    item = {"id": "r6", "amount": 5000, "status": "captured", "amount_refunded": 2000}
+    refund = {"id": "rfnd_6", "payment_id": "r6", "amount": 2000, "status": "pending"}
+    reconcile_against(razorpay(item, [refund]))
+    run(drain)
+    assert payment(db, "r6")[:2] == ("captured", 0)
+    assert [e["to_state"] for e in outbox(db)] == ["captured"]
+    assert pending_flag(db, "r6")
+
+    # It settles later, both lists have moved on, and the webhook is lost.
+    refunded = 2000 if outcome == "processed" else 0
+    later = razorpay({**item, "amount_refunded": refunded}, [{**refund, "status": outcome}],
+                     listed=False)
+    reconcile_against(later, recheck_seconds=3600)
+    run(drain)
+    state = "partially_refunded" if refunded else "captured"
+    assert payment(db, "r6")[:2] == (state, refunded)
+    assert not pending_flag(db, "r6")
+
+
+def test_a_refund_webhook_counts_only_the_refunds_it_has_seen(db) -> None:
+    add_event(db, "r7", "payment.captured")
+    # The snapshot also includes another refund of 2000 that is still pending.
+    add_event(db, "r7", "refund.processed", refund=1000, amount_refunded=3000)
+    run(drain)
+    assert payment(db, "r7")[:2] == ("partially_refunded", 1000)
+
+
+def test_a_lost_refund_is_found_in_the_payments_own_refunds_after_a_failed_one(db) -> None:
+    add_event(db, "r8", "payment.captured")
+    add_event(db, "r8", "refund.processed", refund=1000, refund_id="good")
+    add_event(db, "r8", "refund.failed", refund=700, refund_id="bad")
+    run(drain)
+    item = {"id": "r8", "amount": 5000, "status": "captured", "amount_refunded": 1500}
+    refunds = [
+        {"id": "good", "payment_id": "r8", "amount": 1000, "status": "processed"},
+        {"id": "bad", "payment_id": "r8", "amount": 700, "status": "failed"},
+        {"id": "lost", "payment_id": "r8", "amount": 500, "status": "processed"},
+    ]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        found = {"/v1/payments": [item], "/v1/refunds": []}.get(path, refunds)
+        return httpx.Response(200, json={"items": found})
+
+    reconcile_against(handler)
+    run(drain)
+    assert payment(db, "r8")[:2] == ("partially_refunded", 1500)
+
+
+def test_a_pending_automatic_refund_does_not_look_like_a_capture() -> None:
+    item = {"id": "x", "amount": 5000, "status": "refunded", "captured": False}
+    refund = {"id": "r", "amount": 5000, "status": "pending"}
+    assert settled_view(item, [refund])["status"] == "authorized"
+    assert settled_view(item, [{**refund, "status": "processed"}])["status"] == "refunded"
 
 
 def test_update_created_while_an_earlier_one_waits_is_deferred_too(db) -> None:

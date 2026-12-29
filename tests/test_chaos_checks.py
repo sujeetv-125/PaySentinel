@@ -86,7 +86,7 @@ def _sample_report_meta() -> tuple[dict, dict]:
 def test_all_invariants_pass_on_correct_run() -> None:
     scenario = _make_scenario()
     results = evaluate_invariants(**scenario)
-    assert [r["id"] for r in results] == ["I1", "I2", "I3", "I4", "I5", "I6"]
+    assert [r["id"] for r in results] == ["I1", "I2", "I3", "I4", "I5", "I6", "I7"]
     assert all(r["passed"] for r in results)
 
     config, facts = _sample_report_meta()
@@ -186,3 +186,12 @@ def test_i5_detects_a_server_that_reports_one_payment_paid_twice() -> None:
                 "captured" if event["payload"]["version"] == 1 else "partially_refunded"
             )
     assert not _by_id(evaluate_invariants(**scenario))["I5"]["passed"]
+
+
+def test_i7_detects_a_refund_the_gateway_never_processed() -> None:
+    scenario = _make_scenario()
+    scenario["truth"]["pay_cap"]["amount_refunded"] = 0
+    scenario["merchant"]["events"][0]["payload"]["amount_refunded_paise"] = 2000
+    by_id = _by_id(evaluate_invariants(**scenario))
+    assert not by_id["I7"]["passed"]
+    assert all(by_id[inv]["passed"] for inv in ("I1", "I2", "I3", "I4", "I5", "I6"))

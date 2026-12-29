@@ -330,3 +330,31 @@ def test_partial_refunds_and_late_authorization(
     assert sum(r["amount"] for r in refunds) == sum(i["amount_refunded"] for i in truth.values())
     bodies = [json.loads(req.content) for req in requests]
     assert any("refund" in body["payload"] for body in bodies)
+
+
+def test_a_pending_refund_counts_until_it_fails(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200)
+
+    install_handler(monkeypatch, handler)
+    run = {"payments": 3, "seed": 2, "failed_rate": 0, "refund_rate": 0,
+           "failed_refund_rate": 1.0, "refund_pending_ms": 500}
+    assert client.post("/sim/run", json=run).status_code == 200
+
+    payment_id = next(iter(client.get("/sim/truth").json()))
+    before = client.get(f"/v1/payments/{payment_id}").json()
+    refund = client.get(f"/v1/payments/{payment_id}/refunds").json()["items"][0]
+    assert before["amount_refunded"] == refund["amount"] and refund["status"] == "pending"
+    assert client.get("/sim/truth").json()[payment_id]["expected_state"] == "captured"
+
+    wait_idle(client)
+    assert client.get(f"/v1/payments/{payment_id}").json()["amount_refunded"] == 0
+    refunds = client.get(f"/v1/payments/{payment_id}/refunds").json()["items"]
+    assert [r["status"] for r in refunds] == ["failed"]
+    events = [json.loads(request.content)["event"] for request in requests]
+    assert events.count("refund.failed") == 3

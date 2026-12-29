@@ -38,7 +38,7 @@ def evaluate_invariants(
     outbox_keys: set[str],
     merchant: dict,
 ) -> list[dict]:
-    """Evaluate invariants I1-I6 against collected run data."""
+    """Evaluate invariants I1-I7 against collected run data."""
     total = len(truth)
     matched = 0
     missing_ids: list[str] = []
@@ -110,6 +110,17 @@ def evaluate_invariants(
     i6_passed = i6_violations == 0
     i6_detail = f"{i6_violations} violations"
 
+    # truth["amount_refunded"] holds processed refunds only, so anything above it
+    # is a refund the merchant was told about that never happened.
+    never_refunded = {
+        payload["gateway_payment_id"]
+        for payload in (event["payload"] for event in merchant_events)
+        if (payload.get("amount_refunded_paise") or 0)
+        > truth.get(payload["gateway_payment_id"], {}).get("amount_refunded", float("inf"))
+    }
+    i7_passed = not never_refunded
+    i7_detail = f"{len(never_refunded)} violations"
+
     return [
         {
             "id": "I1",
@@ -146,6 +157,12 @@ def evaluate_invariants(
             "name": "merchant final state equals truth",
             "passed": i6_passed,
             "detail": i6_detail,
+        },
+        {
+            "id": "I7",
+            "name": "no refund reported that never happened",
+            "passed": i7_passed,
+            "detail": i7_detail,
         },
     ]
 
